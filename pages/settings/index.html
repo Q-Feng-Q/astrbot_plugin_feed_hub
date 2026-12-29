@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>每日资讯</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand">
+          <svg
+            viewBox="0 0 40 40"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path
+              d="M7 9H28V28A3 3 0 0 0 31 31H10A3 3 0 0 1 7 28ZM28 14H34V28A3 3 0 0 1 28 28M12 15H23M12 20H23M12 25H18"
+            />
+          </svg>
+          <div>
+            <h1>每日资讯</h1>
+            <p id="summary">正在读取订阅…</p>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="reload">刷新</button>
+          <button class="primary" id="save" disabled>保存更改</button>
+        </div>
+      </header>
+      <div id="notice" role="status" hidden></div>
+      <section id="workspace" hidden>
+        <nav aria-label="管理栏目">
+          <button data-tab="sources" aria-pressed="true">资讯源</button>
+          <button data-tab="feeds">RSS 订阅</button>
+          <button data-tab="targets">推送会话</button>
+          <button data-tab="settings">通用设置</button>
+        </nav>
+        <div id="controls"></div>
+        <div id="content"></div>
+        <footer>
+          在目标聊天中发送 <code>/sid</code> 获取会话标识，发送
+          <code>/资讯菜单</code> 查看可用指令。
+        </footer>
+      </section>
+    </main>
+    <dialog id="discard">
+      <h2>放弃未保存的更改？</h2>
+      <p>刷新会重新读取所有栏目的设置。</p>
+      <div class="actions">
+        <button id="cancelReload">继续编辑</button
+        ><button id="confirmReload" class="danger">放弃并刷新</button>
+      </div>
+    </dialog>
+    <dialog id="picker">
+      <div class="heading">
+        <h2>选择会话</h2>
+        <button id="close">取消</button>
+      </div>
+      <input
+        id="find"
+        type="search"
+        placeholder="搜索群聊、私聊、会话 ID 或平台"
+        aria-label="搜索会话"
+      />
+      <p id="scan" role="status"></p>
+      <div id="choices"></div>
+      <button class="primary" id="apply">应用所选会话</button>
+    </dialog>
+  </body>
+</html>
