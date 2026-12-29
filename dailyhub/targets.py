@@ -30,7 +30,7 @@ def target(value, platform):
     if re.fullmatch(r"[1-9][0-9]*", value):
         if not platform:
             raise ValueError(
-                "请在推送会话选择群号对应的平台，或填写 /sid 获取的完整会话。"
+                "请在通用设置指定群号对应的平台，或填写 /sid 获取的完整会话。"
             )
         value = f"{platform}:GroupMessage:{value}"
     if not re.fullmatch(
@@ -104,11 +104,11 @@ async def groups(context):
     async def read(name, adapter):
         try:
             bot = adapter.get_client()
-            call = (
-                getattr(getattr(bot, "api", None), "call_action", None)
-                or bot.call_action
+            call = getattr(getattr(bot, "api", None), "call_action", None) or getattr(
+                bot, "call_action", None
             )
-            rows = await asyncio.wait_for(call("get_group_list"), timeout=5)
+            request = call("get_group_list") if call else bot.get_group_list()
+            rows = await asyncio.wait_for(request, timeout=5)
             if isinstance(rows, dict):
                 rows = rows.get("data")
             return [
@@ -117,9 +117,10 @@ async def groups(context):
                     "name": str(row.get("group_name") or "")[:100],
                 }
                 for row in rows
-                if isinstance(row, dict) and str(row.get("group_id")).isdigit()
+                if isinstance(row, dict)
+                and re.fullmatch(r"[1-9][0-9]*", str(row.get("group_id")))
             ]
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 单个平台失败不影响其他平台和手动录入。
             logger.warning("[feed_hub] 群列表读取失败 %s", type(exc).__name__)
             return None
 

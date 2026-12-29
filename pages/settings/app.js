@@ -23,7 +23,7 @@ let api,
   state,
   dirty = false,
   busy = false,
-  tab = 'sources',
+  tab = 'targets',
   query = '',
   filter = '';
 let bindings = [],
@@ -70,12 +70,19 @@ function notice(message = '', error = false) {
 }
 function changed() {
   dirty = true;
+  $('save').hidden = false;
   $('save').disabled = false;
   $('save').textContent = '保存更改 •';
   notice();
   summary();
 }
 function summary() {
+  if (tab === 'targets' && !dirty) {
+    $('summary').textContent = state.config.push_enabled
+      ? '首次开启默认全选 · 开关和方案自动保存'
+      : '主动推送已暂停 · 会话设置仍会保存';
+    return;
+  }
   const enabled = state.sources.filter((s) => state.config['src_' + s.key].enabled).length;
   const rss = state.feeds.filter((f) => f.enabled).length;
   $('summary').textContent =
@@ -132,6 +139,11 @@ function field(obj, key, label, spec = {}, hint = '', wide = false) {
           : '';
     control = `<input ${ref} type="${inputType}" value="${esc(value)}" ${limit} placeholder="${placeholder}" autocomplete="off" ${key === 'group_platform' ? 'list="adapters"' : key === 'llm_provider_id' ? 'list="providers"' : ''}>`;
   }
+  if (key === 'group_platform')
+    control +=
+      '<datalist id="adapters">' +
+      state.platforms.map((p) => '<option value="' + esc(p) + '"></option>').join('') +
+      '</datalist>';
   if (key === 'llm_provider_id')
     control +=
       '<datalist id="providers">' +
@@ -209,8 +221,13 @@ function rssDetail(f, i) {
 }
 function allRows() {
   return [
-    ...state.sources.map((s) => ({ s, obj: state.config['src_' + s.key], name: s.name })),
-    ...state.feeds.map((obj) => ({ obj, name: obj.name || '新订阅' })),
+    ...state.sources.map((s) => ({
+      key: 'src_' + s.key,
+      s,
+      obj: state.config['src_' + s.key],
+      name: s.name,
+    })),
+    ...state.feeds.map((obj) => ({ key: 'rss:' + obj.key, obj, name: obj.name || '新订阅' })),
   ];
 }
 function renderList() {
@@ -317,12 +334,14 @@ function settingsPage() {
     hot_push_cron: '留空仅手动获取，或填五段 Cron。',
     shortlink_valid_days: '设为 0 表示永久有效。',
   };
-  $('content').innerHTML = sections
-    .map(
-      ([title, keys]) => `<div class="box"><h2>${title}</h2>
+  $('content').innerHTML =
+    sections
+      .map(
+        ([title, keys]) => `<div class="box"><h2>${title}</h2>
     <div class="grid">${keys.map((k) => globalField(k, hints[k], k === 'api_fallback_hosts')).join('')}</div></div>`,
-    )
-    .join('');
+      )
+      .join('') +
+    `<details class="box platform-options"><summary>高级设置 · 群号对应的平台</summary>${globalField('group_platform', '仅填写群号时使用。留空自动匹配唯一的 QQ 平台，完整会话无需设置。', true)}</details>`;
 }
 const sessions = createSessionPanel({
   $,
@@ -331,33 +350,31 @@ const sessions = createSessionPanel({
   allRows,
   normalize,
   dailyPlan,
-  changed,
-  render,
+  quick,
   notice,
 });
 let bulkOpen = false;
 function targetsPage() {
   const rows = allRows();
-  const platformField = globalField(
-    'group_platform',
-    state.platforms.length
-      ? '已连接 ' + state.platforms.join('、') + '。留空时自动匹配唯一的 QQ 平台。'
-      : '可手动输入平台 ID。填写完整会话时无需指定。',
-    true,
-  );
+  if (dirty) {
+    $('content').innerHTML =
+      '<div class="box pending-draft"><h2>其他栏目有未保存的更改</h2><p>群聊推送会自动保存。请先保存更改，或刷新放弃草稿，再调整会话。</p><button class="primary" id="saveDraft">保存并继续</button></div>';
+    $('saveDraft').onclick = () => sync(true);
+    return;
+  }
   const newTargets = bind(sessions.entry, 'targets', 'list');
   $('content').innerHTML =
-    sessions.page(newTargets, platformField, state.platforms) +
+    sessions.page(newTargets, state.platforms) +
     `
     <details id="bulkOptions" class="box" ${bulkOpen ? 'open' : ''}>
-    <summary>批量添加或移除指定来源</summary>
-    <p>仅增减勾选的来源，保留各会话的其他订阅。</p>
+    <summary>高级设置 · 批量增减来源</summary>
+    <p>仅增减勾选的来源，保留各会话的其他订阅。添加到新会话时会直接开启推送。</p>
     <div class="grid">${dest(bulk)}</div>
     <div class="slot"><h3>选择来源</h3><button id="selectAll">全选 / 取消全选</button></div>
     <div class="checks">${rows.map(({ obj, name }, i) => `<label><input type="checkbox" data-choose="${i}" ${chosen.has(obj) ? 'checked' : ''}> ${esc(name)}</label>`).join('')}</div>
     <div class="actions"><button data-bulk="add">添加到所选来源</button><button class="danger" data-bulk="remove">从所选来源移除</button></div></details>`;
   $('bulkOptions').ontoggle = ({ target }) => {
-    bulkOpen = target.open;
+    if (target.isConnected) bulkOpen = target.open;
   };
   sessions.drawList();
   if (!groupCache)
@@ -370,13 +387,16 @@ function readGroups() {
     const pending = request('apiPost', { action: 'groups' })
       .then((result) => {
         if (groupCache === pending) {
-          sessions.setNames([...result.recent, ...result.groups]);
+          sessions.setDirectory(result);
           if (result.failed) groupCache = null;
         }
         return result;
       })
       .catch((error) => {
-        if (groupCache === pending) groupCache = null;
+        if (groupCache === pending) {
+          sessions.setDirectory({ groups: [], recent: [], failed: 1 });
+          groupCache = null;
+        }
         throw error;
       });
     groupCache = pending;
@@ -385,6 +405,7 @@ function readGroups() {
 }
 function render() {
   bindings = [];
+  $('save').hidden = tab === 'targets' && !dirty;
   summary();
   $('controls').innerHTML = '';
   document
@@ -461,23 +482,77 @@ $('applyRules').onclick = () => {
   changed();
   render();
 };
+async function quick(change, message, after = sessions.clearPicks) {
+  if (busy || dirty) return;
+  busy = true;
+  const dialog = document.querySelector('dialog[open]');
+  if (dialog) dialog.inert = true;
+  $('workspace').inert = true;
+  $('reload').disabled = true;
+  notice('正在保存…');
+  try {
+    const result = await request('apiPost', {
+      action: 'sessions',
+      revision: state.revision,
+      ...change,
+    });
+    if (!result?.revision || !result.config || !Array.isArray(result.feeds))
+      throw new Error('未收到完整配置，请刷新确认。');
+    const previous = allRows();
+    const unchanged = result.revision === state.revision;
+    state = result;
+    const keep = (set) =>
+      new Set(
+        allRows()
+          .filter((r, i) => set.has(previous[i]?.obj))
+          .map((r) => r.obj),
+      );
+    expanded = keep(expanded);
+    chosen = keep(chosen);
+    after();
+    render();
+    notice(unchanged ? '当前设置已符合所选方案。' : message);
+    if (state.undo_token) {
+      const token = state.undo_token;
+      const button = document.createElement('button');
+      button.id = 'undoSessions';
+      button.textContent = '撤销';
+      button.onclick = () => quick({ action: 'undo_sessions', token }, '已撤销上一次会话修改。');
+      $('notice').appendChild(button);
+    }
+  } catch (error) {
+    const reason = error.message || '保存失败，请刷新后检查。';
+    notice(reason, true);
+    if ($('sessionEditor').open) {
+      $('sessionHint').textContent = reason;
+      $('sessionHint').className = 'warn';
+    }
+    if ($('copyPlan').open) $('copyHint').textContent = reason;
+    sessions.drawList();
+  } finally {
+    if (dialog) dialog.inert = false;
+    busy = false;
+    $('workspace').inert = false;
+    $('reload').disabled = false;
+  }
+}
 function applyBulk(add) {
   if (!bulk.targets.length || !chosen.size) {
     notice('请先填写会话并勾选需要修改的来源。', true);
     return;
   }
-  const ids = new Set(bulk.targets.map(normalize));
-  if ([...ids].some((id) => /^\d+$/.test(id))) {
-    notice('请指定群号对应的平台 ID，或填写完整会话。', true);
-    return;
-  }
-  for (const obj of chosen) {
-    const current = obj.targets.map(normalize);
-    obj.targets = add ? [...new Set([...current, ...ids])] : current.filter((id) => !ids.has(id));
-  }
-  changed();
-  render();
-  notice('已修改 ' + chosen.size + ' 个来源，保存后生效。');
+  const items = allRows()
+    .filter((r) => chosen.has(r.obj))
+    .map((r) => r.key);
+  quick(
+    { mode: add ? 'add' : 'remove', targets: bulk.targets, items },
+    '已更新所选会话的 ' + items.length + ' 个来源。',
+    () => {
+      sessions.clearPicks();
+      chosen.clear();
+      bulk.targets = [];
+    },
+  );
 }
 function showChoices() {
   const search = $('find').value.trim().toLowerCase();
@@ -606,11 +681,6 @@ function handleInput({ target: el }) {
   else if (key.endsWith('_api_key') && !el.value && storedSecrets.has(obj)) obj[key] = null;
   else obj[key] = el.value;
   if (obj !== bulk) changed();
-  if (key === 'group_platform') {
-    $('platformCaption').textContent =
-      obj[key].trim() || (state.platforms.length === 1 ? state.platforms[0] : '请指定平台 ID');
-    sessions.drawList();
-  }
   const article = el.closest('article');
   if (article) {
     if (key === 'targets') {
@@ -634,6 +704,7 @@ $('workspace').addEventListener('click', (event) => {
   if (!b || busy) return;
   const d = b.dataset;
   if (d.tab) {
+    if (tab !== d.tab) sessions.clearPicks();
     tab = d.tab;
     query = filter = '';
     render();
@@ -743,8 +814,8 @@ async function sync(save = false) {
     chosen.clear();
     bulk.targets = [];
     groupCache = null;
-    render();
     dirty = false;
+    render();
     $('workspace').hidden = false;
     if (save) notice('更改已保存，新的推送计划已生效。');
   } catch (error) {

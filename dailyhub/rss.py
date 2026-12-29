@@ -194,7 +194,7 @@ class RssSubscriptions:
         session = await self.client._get_session()
         async with session.get(
             url,
-            headers={"User-Agent": "AstrBot-feed-hub/0.6"},
+            headers={"User-Agent": "AstrBot-feed-hub/0.7"},
             timeout=self.cfg.int("request_timeout"),
         ) as response:
             response.raise_for_status()

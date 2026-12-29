@@ -30,15 +30,15 @@
         </div>
         <div class="actions">
           <button id="reload">刷新</button>
-          <button class="primary" id="save" disabled>保存更改</button>
+          <button class="primary" id="save" hidden disabled>保存更改</button>
         </div>
       </header>
       <div id="notice" role="status" hidden></div>
       <section id="workspace" hidden>
         <nav aria-label="管理栏目">
-          <button data-tab="sources" aria-pressed="true">资讯源</button>
+          <button data-tab="targets" aria-pressed="true">群聊推送</button>
+          <button data-tab="sources">资讯源</button>
           <button data-tab="feeds">RSS 订阅</button>
-          <button data-tab="targets">推送会话</button>
           <button data-tab="settings">通用设置</button>
         </nav>
         <div id="controls"></div>
@@ -71,6 +71,20 @@
       <p id="scan" role="status"></p>
       <div id="choices"></div>
       <button class="primary" id="apply">应用所选会话</button>
+    </dialog>
+    <dialog id="copyPlan" aria-labelledby="copyTitle">
+      <div class="heading">
+        <h2 id="copyTitle">复制群聊方案</h2>
+        <button id="closeCopy">取消</button>
+      </div>
+      <p id="copyHint"></p>
+      <input
+        type="search"
+        id="copySearch"
+        placeholder="搜索群名或群号"
+        aria-label="搜索要复制的群聊"
+      />
+      <div id="copyRows"></div>
     </dialog>
     <dialog id="sessionEditor" aria-labelledby="sessionTitle" aria-describedby="sessionTarget">
       <div class="heading">

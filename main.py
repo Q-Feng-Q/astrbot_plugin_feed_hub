@@ -38,7 +38,7 @@ from .dailyhub.summarizer import DEFAULT_RSS_URL, AiDaily
     "Q-Feng-Q",
     "60s新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / "
     "即将发售游戏 等多源资讯聚合，支持指令手动获取与按源订阅定时推送。",
-    "v0.6.0",
+    "v0.7.0",
     "https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub",
 )
 class FeedHub(Star):
@@ -236,6 +236,8 @@ class FeedHub(Star):
                     raise ValueError("缺少配置内容。")
                 if body.get("action") == "groups":
                     result = await targets.groups(self.context)
+                elif body.get("action") in ("sessions", "undo_sessions"):
+                    result = await self.panel.edit_sessions(body, user)
                 elif body.get("action") == "save":
                     result = await self.panel.save(body)
                 else:

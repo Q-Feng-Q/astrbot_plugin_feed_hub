@@ -25,7 +25,7 @@
     "type": "list",
     "items": {"type": "string"},
     "default": [],
-    "hint": "仅暂停这些会话的主动推送，保留其资讯源选择。在每日资讯 → 推送会话可以逐个开关。"
+    "hint": "仅暂停这些会话的主动推送，保留其资讯源选择。在每日资讯 → 群聊推送可以逐个开关。"
   },
   "api_base_url": {
     "description": "60s API 基址",

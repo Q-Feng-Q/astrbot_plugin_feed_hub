@@ -3,9 +3,10 @@
 import hashlib
 import json
 import re
+import secrets
 from pathlib import Path
 
-from . import sources
+from . import routing, sources
 from .rss import http_url, words
 from .targets import platform_id, platforms, targets
 
@@ -163,6 +164,7 @@ def provider_ids(context):
 class Panel:
     def __init__(self, plugin):
         self.plugin = plugin
+        self._undo = None
 
     def snapshot(self, data):
         config = settings(SCHEMA, self.plugin.config)
@@ -200,13 +202,8 @@ class Panel:
 
     async def save(self, payload):
         plugin = self.plugin
-        backup = None
 
-        def commit(data):
-            nonlocal backup
-            old = settings(SCHEMA, plugin.config)
-            if payload.get("revision") != revision(old, feed_list(data)):
-                raise ValueError("配置已被其他页面或聊天指令修改，请刷新后重试。")
+        def build(data, old):
             incoming = payload["config"]
             platform = platform_id(plugin.context, incoming["group_platform"])
             new = {}
@@ -227,10 +224,64 @@ class Panel:
                 else:
                     new[key] = check_field(key, spec, incoming[key], old[key], platform)
             rebuild(data, payload["feeds"], platform)
-            backup = dict(plugin.config)
-            plugin.config.update(new)
-            plugin.cfg.save()
-            return self.snapshot(data)
+            return new, None
+
+        result = await self._commit(payload, build)
+        plugin.apply_settings()
+        return result
+
+    async def edit_sessions(self, payload, user):
+        def build(data, old):
+            platform = platform_id(self.plugin.context, old["group_platform"])
+            undoing = payload["action"] == "undo_sessions"
+            if undoing:
+                undo = self._undo
+                if not undo or (
+                    undo["user"] != user
+                    or undo["platform"] != platform
+                    or undo["revision"] != payload["revision"]
+                    or undo["token"] != payload.get("token")
+                ):
+                    raise ValueError("只能撤销最近一次会话修改，请刷新后确认当前设置。")
+                change = undo["change"]
+            else:
+                change = routing.plan(old, data, platform, payload)
+            patch, reverse = routing.apply(old, data, platform, change)
+            for key in patch:
+                if key.startswith("src_"):
+                    patch[key] = {**self.plugin.config.get(key, {}), **patch[key]}
+            record = None
+            if not undoing and reverse.lists:
+                record = {
+                    "user": user,
+                    "platform": platform,
+                    "token": secrets.token_urlsafe(18),
+                    "change": reverse,
+                }
+            return patch, record
+
+        # 定时任务发送前会重新读取会话名单。调整名单无需重建计划或触发即时抓取。
+        return await self._commit(payload, build)
+
+    async def _commit(self, payload, build):
+        plugin = self.plugin
+        backup = record = None
+
+        def commit(data):
+            nonlocal backup, record
+            old = settings(SCHEMA, plugin.config)
+            if payload.get("revision") != revision(old, feed_list(data)):
+                raise ValueError("配置已被其他页面或聊天指令修改，请刷新后重试。")
+            new, record = build(data, old)
+            if new:
+                backup = dict(plugin.config)
+                plugin.config.update(new)
+                plugin.cfg.save()
+            result = self.snapshot(data)
+            if record:
+                record["revision"] = result["revision"]
+                result["undo_token"] = record["token"]
+            return result
 
         try:
             result = await plugin.rss.store.edit(commit)
@@ -240,5 +291,5 @@ class Panel:
                 plugin.config.update(backup)
                 plugin.cfg.save()
             raise
-        plugin.apply_settings()
+        self._undo = record
         return result
