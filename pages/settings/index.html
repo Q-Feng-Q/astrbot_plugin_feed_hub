@@ -71,5 +71,35 @@
       <div id="choices"></div>
       <button class="primary" id="apply">应用所选会话</button>
     </dialog>
+    <dialog id="rules" aria-labelledby="rulesTitle">
+      <div class="heading">
+        <h2 id="rulesTitle">按会话设置过滤词</h2>
+        <button id="cancelRules">取消</button>
+      </div>
+      <div class="field">
+        <label for="ruleSession">接收会话</label>
+        <select id="ruleSession"></select>
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="ownKeywords" /> 单独设置包含关键词</label>
+        <textarea
+          id="ruleKeywords"
+          rows="3"
+          aria-label="本会话包含关键词"
+          placeholder="每行一个，留空接收全部"
+        ></textarea>
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="ownExclude" /> 单独设置屏蔽词</label>
+        <textarea
+          id="ruleExclude"
+          rows="3"
+          aria-label="本会话屏蔽词"
+          placeholder="每行一个，留空不屏蔽"
+        ></textarea>
+      </div>
+      <p>未勾选的项目沿用订阅设置。可切换会话连续编辑，应用后请保存更改。</p>
+      <button id="applyRules" class="primary">应用过滤设置</button>
+    </dialog>
   </body>
 </html>

@@ -1,4 +1,8 @@
 'use strict';
+if (!document.documentElement.dataset.theme)
+  document.documentElement.dataset.theme = window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light';
 const $ = (id) => document.getElementById(id);
 const esc = (value) =>
   String(value ?? '').replace(
@@ -30,6 +34,7 @@ let picker,
   directory = [],
   groupCache;
 const scheduleModes = new WeakMap();
+const storedSecrets = new WeakSet();
 function clockTime(plan) {
   const match = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(plan);
   return match && +match[1] < 60 && +match[2] < 24
@@ -96,6 +101,7 @@ function field(obj, key, label, spec = {}, hint = '', wide = false) {
   const id = bind(obj, key, type),
     ref = 'data-ref="' + id + '" id="f' + id + '"';
   const isSecret = key.endsWith('_api_key');
+  if (isSecret && value === null) storedSecrets.add(obj);
   let control;
   if (spec.options) {
     control =
@@ -193,9 +199,11 @@ function rssDetail(f, i) {
     dest(f) +
     field(f, 'keywords', '包含关键词', { type: 'list' }, '命中任意词即可，留空接收全部。') +
     field(f, 'exclude', '屏蔽词', { type: 'list' }, '优先排除含任一屏蔽词的内容。') +
-    (overrides.length
-      ? `<div class="wide"><p>以下会话通过指令单独设置了过滤词</p>${overrides.map((umo, j) => `<div class="slot"><small>${esc(umo)}</small><button data-reset="${i},${j}">恢复通用过滤</button></div>`).join('')}</div>`
-      : '') +
+    `<div class="wide">
+      <div class="slot"><button data-rules="${i}">按会话设置过滤词</button>
+      <small>${overrides.length ? overrides.length + ' 个会话有单独设置' : '所有会话沿用订阅设置'}</small></div>
+      ${overrides.map((umo, j) => `<div class="slot"><small>${esc(umo)}</small><button data-reset="${i},${j}">恢复通用过滤</button></div>`).join('')}
+    </div>` +
     `<div class="wide"><button class="danger" data-remove="${i}">删除订阅</button></div>`
   );
 }
@@ -365,6 +373,60 @@ function normalize(t) {
     state.config.group_platform.trim() || (state.platforms.length === 1 ? state.platforms[0] : '');
   return platform && /^[1-9]\d*$/.test(t) ? platform + ':GroupMessage:' + t : t;
 }
+const ruleFields = [
+  ['keywords', $('ownKeywords'), $('ruleKeywords')],
+  ['exclude', $('ownExclude'), $('ruleExclude')],
+];
+let ruleDraft;
+function showRuleSession() {
+  const id = $('ruleSession').value;
+  const override = ruleDraft.filters[id] || {};
+  for (const [key, enabled, editor] of ruleFields) {
+    enabled.checked = Array.isArray(override[key]);
+    editor.disabled = !enabled.checked;
+    editor.value = (override[key] || ruleDraft.feed[key]).join('\n');
+  }
+}
+function openRules(feed) {
+  const ids = [...new Set(feed.targets.map(normalize))];
+  if (
+    !ids.length ||
+    ids.some((id) => !/^[^:\s]+:(GroupMessage|FriendMessage|OtherMessage):\S+$/.test(id))
+  ) {
+    notice('请先选择接收会话。使用纯群号时，需要能确定对应的 QQ 平台。', true);
+    return;
+  }
+  ruleDraft = { feed, filters: copy(feed.filters || {}) };
+  $('ruleSession').replaceChildren(...ids.map((id) => new Option(id, id)));
+  showRuleSession();
+  $('rules').showModal();
+}
+for (const [key, enabled, editor] of ruleFields) {
+  enabled.onchange = () => {
+    const id = $('ruleSession').value;
+    const draft = (ruleDraft.filters[id] ||= {});
+    if (enabled.checked) draft[key] = [...ruleDraft.feed[key]];
+    else delete draft[key];
+    if (!Object.keys(draft).length) delete ruleDraft.filters[id];
+    showRuleSession();
+    if (enabled.checked) editor.focus();
+  };
+  editor.oninput = () => {
+    ruleDraft.filters[$('ruleSession').value][key] = lines(editor.value);
+  };
+}
+$('ruleSession').onchange = showRuleSession;
+$('cancelRules').onclick = () => $('rules').close();
+$('rules').onclose = () => {
+  ruleDraft = null;
+};
+$('applyRules').onclick = () => {
+  ruleDraft.feed.targets = [...new Set(ruleDraft.feed.targets.map(normalize))];
+  ruleDraft.feed.filters = ruleDraft.filters;
+  $('rules').close();
+  changed();
+  render();
+};
 function applyBulk(add) {
   if (!bulk.targets.length || !chosen.size) {
     notice('请先填写会话并勾选需要修改的来源。', true);
@@ -497,6 +559,7 @@ function handleInput({ target: el }) {
         : values;
   } else if (type === 'int') obj[key] = el.value === '' ? null : Number(el.value);
   else if (type === 'bool') obj[key] = el.checked;
+  else if (key.endsWith('_api_key') && !el.value && storedSecrets.has(obj)) obj[key] = null;
   else obj[key] = el.value;
   if (obj !== bulk) changed();
   const article = el.closest('article');
@@ -534,9 +597,11 @@ $('workspace').addEventListener('click', (event) => {
       .querySelector('[data-expand="' + d.expand + '"]')
       .focus({ preventScroll: true });
   } else if (d.pick !== undefined) openPicker(d.pick);
+  else if (d.rules !== undefined) openRules(state.feeds[d.rules]);
   else if (d.bulk) applyBulk(d.bulk === 'add');
   else if (d.clear !== undefined) {
     const { obj, key } = bindings[d.clear];
+    storedSecrets.delete(obj);
     obj[key] = '';
     changed();
     render();

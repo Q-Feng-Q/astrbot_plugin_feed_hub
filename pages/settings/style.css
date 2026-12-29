@@ -20,19 +20,17 @@
   color: var(--text);
   background: var(--bg);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #101918;
-    --paper: #172422;
-    --text: #e5f3ee;
-    --muted: #a1b9b3;
-    --line: #344743;
-    --accent: #78ddba;
-    --wash: #203f37;
-    --alert: #ffb19a;
-    --warning: #442d29;
-  }
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #101918;
+  --paper: #172422;
+  --text: #e5f3ee;
+  --muted: #a1b9b3;
+  --line: #344743;
+  --accent: #78ddba;
+  --wash: #203f37;
+  --alert: #ffb19a;
+  --warning: #442d29;
 }
 body,
 h1,
@@ -430,7 +428,25 @@ dialog input[type='search'] {
   margin-left: 26px;
   overflow-wrap: anywhere;
 }
-#apply {
+#rules .field,
+#rules p,
+#applyRules {
+  margin-top: 14px;
+}
+#rules input[type='checkbox'] {
+  width: auto;
+}
+#rules textarea:disabled {
+  color: var(--muted);
+  background: var(--bg);
+  cursor: default;
+}
+#rules p {
+  color: var(--muted);
+  font-size: 13px;
+}
+#apply,
+#applyRules {
   width: 100%;
 }
 [hidden] {
