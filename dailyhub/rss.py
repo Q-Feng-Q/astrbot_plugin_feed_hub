@@ -5,8 +5,8 @@ import html
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from uuid import uuid4
 from urllib.parse import urljoin, urlsplit
+from uuid import uuid4
 
 from .log import logger
 from .targets import targets
@@ -69,7 +69,12 @@ def parse_feed(payload, limit=50, base=""):
             link = ""
         key = (uid or link or title)[:2048]
         if title and key:
-            entries[key] = dict(id=key, title=title, link=link[:2048], summary=summary)
+            entries[key] = {
+                "id": key,
+                "title": title,
+                "link": link[:2048],
+                "summary": summary,
+            }
         if len(entries) >= limit:
             break
     return clean(content(channel, "title"))[:100], list(entries.values())
@@ -116,7 +121,7 @@ class RssSubscriptions:
         def change(data):
             feeds = data.setdefault("feeds", {})
             feed = feeds.setdefault(
-                key, dict(name=name, url=url, enabled=True, targets=[])
+                key, {"name": name, "url": url, "enabled": True, "targets": []}
             )
             if feed["url"] != url:
                 raise ValueError("该名称已被使用，请换一个名称。")
@@ -167,7 +172,7 @@ class RssSubscriptions:
     async def list_for(self, umo):
         data = await self.store.read()
         return [
-            dict(name=f["name"], enabled=f.get("enabled", True))
+            {"name": f["name"], "enabled": f.get("enabled", True)}
             for f in data.get("feeds", {}).values()
             if umo in self.recipients(f)
         ]
@@ -189,7 +194,7 @@ class RssSubscriptions:
         session = await self.client._get_session()
         async with session.get(
             url,
-            headers={"User-Agent": "AstrBot-feed-hub/0.5"},
+            headers={"User-Agent": "AstrBot-feed-hub/0.6"},
             timeout=self.cfg.int("request_timeout"),
         ) as response:
             response.raise_for_status()
@@ -212,6 +217,9 @@ class RssSubscriptions:
         recipients = self.recipients(feed)
         if not recipients:
             return
+        # 暂停的会话不积压新文章，仍推进共享游标，恢复后不会集中补发。
+        paused = self.cfg.paused_targets(self.platform())
+        recipients = [umo for umo in recipients if umo not in paused]
         seen = feed.get("seen", [])
         initialized = feed.get("initialized", bool(seen))
         pending = data.setdefault("pending", [])
@@ -223,9 +231,13 @@ class RssSubscriptions:
                     rules = {**feed, **feed.get("filters", {}).get(umo, {})}
                     if accepts(item, rules):
                         pending.append(
-                            dict(
-                                id=uuid4().hex, key=key, umo=umo, item=item, attempts=0
-                            )
+                            {
+                                "id": uuid4().hex,
+                                "key": key,
+                                "umo": umo,
+                                "item": item,
+                                "attempts": 0,
+                            }
                         )
             seen.append(item["id"])
         feed.update(
@@ -246,7 +258,10 @@ class RssSubscriptions:
             feed = data.get("feeds", {}).get(key)
             if job not in data.get("pending", []):
                 continue
-            if feed and not feed.get("enabled", True):
+            if feed and (
+                not feed.get("enabled", True)
+                or umo in self.cfg.paused_targets(self.platform())
+            ):
                 continue
             retry = False
             item = job.get("item")
@@ -271,11 +286,11 @@ class RssSubscriptions:
                     retry = not await self.send_rendered(
                         umo, [{"type": "text", "value": message}]
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - 单个平台的发送异常不能阻塞其他会话。
                     logger.warning("[feed_hub] RSS 发送失败 %s", type(exc).__name__)
                     retry = True
 
-            def finish(current):
+            def finish(current, job=job, retry=retry, key=key):
                 queue = current.get("pending", [])
                 # 发送过程中订阅可能改名或被移除，用稳定标识定位当前任务。
                 for index, entry in enumerate(queue):
@@ -305,7 +320,7 @@ class RssSubscriptions:
                     return
                 try:
                     title, items = await self._fetch(url)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - 隔离第三方订阅源和解析器异常。
                     logger.warning(
                         "[feed_hub] 订阅 %s 抓取失败 %s", keys, type(exc).__name__
                     )
@@ -342,11 +357,11 @@ class RssSubscriptions:
             self._wake.clear()
             try:
                 await self.poll_once()
-            except Exception:
+            except Exception:  # noqa: BLE001 - 保留轮询任务，下个周期继续。
                 logger.exception("[feed_hub] RSS 轮询异常")
             try:
                 await asyncio.wait_for(
                     self._wake.wait(), max(60, self.cfg.int("rss_poll_interval"))
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass

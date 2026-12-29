@@ -20,6 +20,13 @@
     "default": "",
     "hint": "留空时自动选择唯一的 QQ 平台。多平台请指定 ID 或填写完整会话。"
   },
+  "paused_targets": {
+    "description": "暂停推送的会话",
+    "type": "list",
+    "items": {"type": "string"},
+    "default": [],
+    "hint": "仅暂停这些会话的主动推送，保留其资讯源选择。在每日资讯 → 推送会话可以逐个开关。"
+  },
   "api_base_url": {
     "description": "60s API 基址",
     "type": "string",

@@ -13,8 +13,9 @@ cron 取值（每源）：
 """
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Callable, Optional
+from typing import Any
 
 from . import kinds
 from .log import logger
@@ -42,9 +43,7 @@ class HubScheduler:
         ai_daily,  # AiDaily
         dedup_store,  # JsonStore（push_cache）
         send_rendered: Callable,  # async (umo, rendered_dict) -> bool
-        llm_ask_factory: Optional[
-            Callable
-        ] = None,  # () -> (async (prompt)->str) | None
+        llm_ask_factory: Callable | None = None,  # () -> (async (prompt)->str) | None
     ):
         self._cfg = cfg
         self._srcs = srcs
@@ -105,7 +104,7 @@ class HubScheduler:
     def _enabled_sources(self) -> list:
         return [s for s in self._srcs.SOURCES if self._is_enabled(s)]
 
-    def _source_cron(self, source) -> Optional[str]:
+    def _source_cron(self, source) -> str | None:
         """返回该源的 cron；None 表示不定时推送（off / 留空且类别默认也空）。"""
         ov = str(self._src_cfg(source.key).get("schedule", "") or "").strip()
         if ov.lower() in _OFF_VALUES:
@@ -118,7 +117,7 @@ class HubScheduler:
         cron = str(self._cfg.get("hot_push_cron") or "").strip()
         return cron or None
 
-    def _daily_cron(self, source) -> Optional[str]:
+    def _daily_cron(self, source) -> str | None:
         """由 daily_push_time (HH:MM) 推导 cron；留空/非法则不推送（None）。
         日级源按序号错峰分钟，避免同刻并发。"""
         t = str(self._cfg.get("daily_push_time") or "").strip()
@@ -193,7 +192,7 @@ class HubScheduler:
             if enable and self._llm_ask_factory:
                 try:
                     llm_ask = self._llm_ask_factory()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - 模型适配器失败时回退到原文。
                     logger.warning("[feed_hub] AI 总结不可用 %s", type(exc).__name__)
             return await self._ai.build(llm_ask, enable_summary=enable)
         if source.special == "bangumi":
@@ -237,7 +236,7 @@ class HubScheduler:
         async with self._locks[source.key]:
             if not self._cfg.bool("push_enabled") or not self._is_enabled(source):
                 return 0
-            targets = self._subs.targets_of(source.key)
+            targets = self._subs.delivery_targets(source.key)
             if not targets:
                 return 0
             raw = await self.fetch_raw(source)
@@ -297,8 +296,10 @@ class HubScheduler:
         async def one(umo):
             async with sem:
                 try:
-                    if not self._is_enabled(source) or umo not in self._subs.targets_of(
-                        source.key
+                    if (
+                        not self._cfg.bool("push_enabled")
+                        or not self._is_enabled(source)
+                        or umo not in self._subs.delivery_targets(source.key)
                     ):
                         return
                     if await self._send_rendered(umo, rendered):

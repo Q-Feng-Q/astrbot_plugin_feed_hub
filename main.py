@@ -8,6 +8,7 @@
 业务逻辑在 dailyhub 子包中，本文件只做装配、指令路由与生命周期。
 """
 
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -16,13 +17,14 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.api.web import json_response, request
+from astrbot.core.star.filter.command import GreedyStr
 
 from .dailyhub import sources, targets
-from .dailyhub.rss import RssSubscriptions
-from .dailyhub.panel import Panel
 from .dailyhub.client import SixtyClient
 from .dailyhub.config import Config
+from .dailyhub.panel import Panel
 from .dailyhub.render import Renderer
+from .dailyhub.rss import RssSubscriptions
 from .dailyhub.scheduler import HubScheduler
 from .dailyhub.shortener import LinkShortener
 from .dailyhub.store import JsonStore
@@ -36,7 +38,7 @@ from .dailyhub.summarizer import DEFAULT_RSS_URL, AiDaily
     "Q-Feng-Q",
     "60s新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / "
     "即将发售游戏 等多源资讯聚合，支持指令手动获取与按源订阅定时推送。",
-    "v0.5.0",
+    "v0.6.0",
     "https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub",
 )
 class FeedHub(Star):
@@ -195,17 +197,17 @@ class FeedHub(Star):
 
     async def _send_rendered(self, umo: str, parts: list) -> bool:
         """推送：逐条发送（「图文」=先图后文，各自成一条消息）。"""
+        umo = targets.target(umo, self._platform())
         for comps in self._split_chains(parts):
             mc = MessageChain()
             mc.chain = comps
-            if not self.running or not self.cfg.bool("push_enabled"):
-                return False
             if (
-                await self.context.send_message(
-                    targets.target(umo, self._platform()), mc
-                )
-                is False
+                not self.running
+                or not self.cfg.bool("push_enabled")
+                or self.subs.is_paused(umo)
             ):
+                return False
+            if await self.context.send_message(umo, mc) is False:
                 return False
         return True
 
@@ -248,7 +250,7 @@ class FeedHub(Star):
             return json_response(
                 {"status": "error", "message": message}, headers=headers
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - 管理端仅返回通用错误，外部服务细节留在日志中。
             logger.exception("[feed_hub] 管理页操作失败")
             return json_response(
                 {"status": "error", "message": "读写失败，请检查插件日志。"},
@@ -434,7 +436,7 @@ class FeedHub(Star):
                 yield event.plain_result(f"✅ 推送完成：{detail}")
             else:
                 yield event.plain_result(
-                    "没有会话订阅，或各源数据均无更新。请在目标会话用 /订阅资讯 订阅。"
+                    "暂无可推送的更新，请检查会话开关、订阅和推送计划。"
                 )
             return
         key = sources.resolve(name)
@@ -447,6 +449,9 @@ class FeedHub(Star):
         if not self._src_cfg(key).get("enabled", True):
             yield event.plain_result(f"【{source.name}】已关闭。")
             return
+        if self.subs.targets_of(key) and not self.subs.delivery_targets(key):
+            yield event.plain_result(f"【{source.name}】的所有订阅会话均已暂停推送。")
+            return
         n = await self.scheduler.push_source(source, force=True)
         if n > 0:
             yield event.plain_result(f"✅ 已推送【{source.name}】到 {n} 个订阅会话。")
@@ -458,6 +463,64 @@ class FeedHub(Star):
     # ================================================================== #
     # 订阅管理（管理员）
     # ================================================================== #
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("设置资讯推送", alias={"本会话推送"})
+    async def cmd_session_push(self, event: AstrMessageEvent, selection: GreedyStr):
+        """仅修改本会话。来源用逗号分隔，支持全部、暂停、恢复。"""
+        umo = event.unified_msg_origin
+        selection = selection.strip()
+        if selection in {"暂停", "恢复"}:
+            paused = selection == "暂停"
+            if (
+                paused
+                and not self.subs.list_for_umo(umo)
+                and not await self.rss.list_for(umo)
+            ):
+                yield event.plain_result(
+                    "本会话暂无订阅。用 /订阅资讯 添加全部内置源。"
+                )
+                return
+            self.subs.set_paused(umo, paused)
+            self.rss.refresh()
+            message = (
+                "已暂停本会话的资讯和 RSS 推送，保留订阅。用 /设置资讯推送 恢复 重新开启。"
+                if paused
+                else "已恢复本会话的推送，按各来源的开关和计划发送。"
+            )
+            if not paused and not self.cfg.bool("push_enabled"):
+                message += "全局主动推送仍处于关闭状态。"
+            yield event.plain_result(message)
+            return
+        if not selection:
+            yield event.plain_result(
+                "用 /设置资讯推送 新闻,AI,微博 替换本会话的内置源，RSS 保持不变。\n"
+                "也可指定 全部、暂停 或 恢复。发送 /订阅状态 查看当前设置。"
+            )
+            return
+        if selection == "全部":
+            keys = sources.all_keys()
+        else:
+            keys = []
+            for item in re.split(r"[,，、]", selection):
+                key = sources.resolve(item)
+                if not key:
+                    yield event.plain_result(
+                        f"未识别的来源「{item.strip()}」，未更改订阅。用 /资讯菜单 查看可用来源。"
+                    )
+                    return
+                if key not in keys:
+                    keys.append(key)
+        self.subs.set_for_umo(umo, keys)
+        names = "、".join(sources.SOURCE_MAP[key].name for key in keys)
+        note = "按各来源的开关和计划发送。"
+        if self.subs.is_paused(umo):
+            note = "本会话仍处于暂停状态。用 /设置资讯推送 恢复 重新开启。"
+        elif not self.cfg.bool("push_enabled"):
+            note = "全局主动推送已暂停。"
+        yield event.plain_result(
+            f"本会话的内置源已设为 {names}。RSS 订阅不变。\n{note}"
+        )
+
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("订阅资讯", alias={"订阅咨询", "dailyhub订阅"})
     async def cmd_sub(self, event: AstrMessageEvent, name: str = ""):
@@ -515,19 +578,28 @@ class FeedHub(Star):
         """查看本会话订阅情况"""
         umo = event.unified_msg_origin
         keys = self.subs.list_for_umo(umo)
-        if not keys:
+        feeds = await self.rss.list_for(umo)
+        if not keys and not feeds:
             yield event.plain_result(
                 "本会话暂无订阅。用 /订阅资讯 订阅全部，或 /订阅资讯 微博 订阅单个源。"
             )
             return
-        total = len(sources.all_keys())
-        scope = "（全部）" if len(keys) >= total else ""
-        names = "、".join(
-            sources.SOURCE_MAP[k].name for k in keys if k in sources.SOURCE_MAP
-        )
-        yield event.plain_result(
-            f"📌 本会话已订阅{scope}：{names}\n用 /资讯菜单 查看各源推送时间。"
-        )
+        status = "已暂停" if self.subs.is_paused(umo) else "已开启"
+        lines = [f"本会话推送 {status}"]
+        if not self.cfg.bool("push_enabled"):
+            lines.append("全局主动推送已暂停")
+        if keys:
+            names = "、".join(sources.SOURCE_MAP[k].name for k in keys)
+            lines.append(f"内置源（{len(keys)}/{len(sources.SOURCES)}） {names}")
+        if feeds:
+            names = "、".join(
+                f["name"] + ("" if f["enabled"] else "（已关闭）") for f in feeds
+            )
+            lines.append(f"RSS（{len(feeds)}） {names}")
+            if not self.cfg.bool("rss_enabled"):
+                lines.append("RSS 轮询已暂停")
+        lines.append("用 /资讯菜单 查看各源推送时间。")
+        yield event.plain_result("\n".join(lines))
 
     def _plan(self, source):
         if not self._src_cfg(source.key).get("enabled", True):
@@ -552,6 +624,8 @@ class FeedHub(Star):
         umo = event.unified_msg_origin
         my = set(self.subs.list_for_umo(umo))
         lines = ["📚 每日资讯 · 可用源", ""]
+        if self.subs.is_paused(umo):
+            lines.append("本会话推送已暂停，保留以下订阅。")
         for s in sources.SOURCES:
             flag = "🔔" if s.key in my else "·"
             tail = f"（{self._plan(s)}）"
@@ -559,6 +633,7 @@ class FeedHub(Star):
         lines += [
             "",
             "🔔=本会话已订阅",
+            "本会话：/设置资讯推送 新闻,AI 或 全部、暂停、恢复",
             "RSS：/RSS列表 · /订阅RSS 地址 名称 · /退订RSS 名称",
             "订阅：/订阅资讯 [源名]（无参=全部） · 取消：/取消订阅资讯 [源名]",
             "推送：/推送 [源名]（管理员，推给订阅会话）",
@@ -601,10 +676,11 @@ class FeedHub(Star):
                 "本会话暂无 RSS 订阅。用 /订阅RSS <URL> [名称] 添加。"
             )
             return
+        active = self.rss.active() and not self.subs.is_paused(event.unified_msg_origin)
         yield event.plain_result(
             "📡 本会话 RSS 订阅：\n"
             + "\n".join(
-                f"• {f['name']} · {'启用' if f['enabled'] and self.rss.active() else '暂停'}"
+                f"• {f['name']} · {'启用' if f['enabled'] and active else '暂停'}"
                 for f in feeds
             )
         )

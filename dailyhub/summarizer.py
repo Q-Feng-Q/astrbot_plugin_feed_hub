@@ -7,13 +7,13 @@
   headlines 取自 content:encoded 的「概览」分条；summary 仅在开启 LLM 总结时存在。
 """
 
-import html
 import hashlib
+import html
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from typing import Awaitable, Callable, Optional
 
 import aiohttp
 
@@ -51,19 +51,21 @@ class AiDaily:
         self.rss_url = cfg.get("ai_rss_url") or DEFAULT_RSS_URL
         self._timeout = aiohttp.ClientTimeout(total=cfg.int("request_timeout"))
 
-    async def fetch_latest(self) -> Optional[dict]:
+    async def fetch_latest(self) -> dict | None:
         """抓取 RSS 最新一篇，返回 {title, link, content, pub_date, date}；失败返回 None。"""
         headers = {
-            "User-Agent": "Mozilla/5.0 (compatible; AstrBot-feed-hub/0.5)",
+            "User-Agent": "Mozilla/5.0 (compatible; AstrBot-feed-hub/0.6)",
             "Accept": "application/rss+xml, application/xml, text/xml, */*",
         }
         try:
-            async with aiohttp.ClientSession(timeout=self._timeout) as session:
-                async with session.get(self.rss_url, headers=headers) as resp:
-                    if resp.status != 200:
-                        logger.warning("AI 日报 RSS 返回 HTTP %s", resp.status)
-                        return None
-                    xml_text = await resp.text()
+            async with (
+                aiohttp.ClientSession(timeout=self._timeout) as session,
+                session.get(self.rss_url, headers=headers) as resp,
+            ):
+                if resp.status != 200:
+                    logger.warning("AI 日报 RSS 返回 HTTP %s", resp.status)
+                    return None
+                xml_text = await resp.text()
         except Exception as e:  # noqa: BLE001
             logger.error("AI 日报 RSS 抓取失败: %s", e)
             return None
@@ -111,15 +113,15 @@ class AiDaily:
         """
         if not html_text:
             return []
-        m = re.search(r"概览\s*</h2>(.*?)(?:<hr|$)", html_text, re.S)
+        m = re.search(r"概览\s*</h2>(.*?)(?:<hr|$)", html_text, re.DOTALL)
         region = m.group(1) if m else html_text
         items: list = []
-        for li in re.findall(r"<li>(.*?)</li>", region, re.S):
+        for li in re.findall(r"<li>(.*?)</li>", region, re.DOTALL):
             nm = re.search(r"<code>\s*#?(\d+)\s*</code>", li)
             no = nm.group(1) if nm else str(len(items) + 1)
             lm = re.search(r'<a\s+[^>]*href="([^"]+)"', li)
             link = lm.group(1) if lm else ""
-            title = re.sub(r"<code>.*?</code>", "", li, flags=re.S)  # 去编号
+            title = re.sub(r"<code>.*?</code>", "", li, flags=re.DOTALL)  # 去编号
             title = re.sub(r"<[^>]+>", "", title)  # 去其余标签
             title = html.unescape(title).replace("↗", " ")
             title = re.sub(r"\s+", " ", title).strip()
@@ -129,9 +131,9 @@ class AiDaily:
 
     async def build(
         self,
-        llm_ask: Optional[Callable[[str], Awaitable[str]]],
+        llm_ask: Callable[[str], Awaitable[str]] | None,
         enable_summary: bool = True,
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """抓取并产出标准化 dict（带缓存）。无法抓取返回 None。"""
         article = await self.fetch_latest()
         if not article:
@@ -160,7 +162,7 @@ class AiDaily:
 
     async def summarize(
         self, content: str, llm_ask: Callable[[str], Awaitable[str]]
-    ) -> Optional[str]:
+    ) -> str | None:
         if not content or len(content.strip()) < 50:
             logger.info("AI 日报正文过短，跳过总结")
             return None
@@ -176,7 +178,7 @@ class AiDaily:
     # ------------------------------------------------------------------ #
     # 缓存
     # ------------------------------------------------------------------ #
-    async def _cache_get(self, date: str) -> Optional[str]:
+    async def _cache_get(self, date: str) -> str | None:
         if not self.cache or not date:
             return None
         try:
@@ -224,8 +226,8 @@ class AiDaily:
         if pub_date:
             try:
                 return parsedate_to_datetime(pub_date).strftime("%Y-%m-%d")
-            except Exception:  # noqa: BLE001
-                pass
+            except (TypeError, ValueError, OverflowError):
+                logger.debug("AI 日报发布时间无法解析，改从标题读取日期")
         m = re.search(r"(\d{4}-\d{2}-\d{2})", title or "")
         if m:
             return m.group(1)

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>每日资讯</title>
     <link rel="stylesheet" href="./style.css" />
+    <script defer src="./sessions.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -70,6 +71,26 @@
       <p id="scan" role="status"></p>
       <div id="choices"></div>
       <button class="primary" id="apply">应用所选会话</button>
+    </dialog>
+    <dialog id="sessionEditor" aria-labelledby="sessionTitle" aria-describedby="sessionTarget">
+      <div class="heading">
+        <h2 id="sessionTitle">设置推送资讯</h2>
+        <button id="closeSession">取消</button>
+      </div>
+      <p id="sessionTarget"></p>
+      <div class="slot">
+        <strong id="selectionTotal" aria-live="polite"></strong>
+        <div class="actions">
+          <button id="allSessionSources">全选</button>
+          <button id="clearSessionSources">清空选择</button>
+        </div>
+      </div>
+      <div id="sessionOptions"></div>
+      <p id="sessionHint">勾选的来源按各自的开关和计划发送。仅手动的来源不会定时发送。</p>
+      <div class="slot session-footer">
+        <button id="deleteSession" class="danger">移除会话</button>
+        <button id="applySession" class="primary">应用到会话</button>
+      </div>
     </dialog>
     <dialog id="rules" aria-labelledby="rulesTitle">
       <div class="heading">

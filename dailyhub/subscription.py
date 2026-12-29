@@ -1,103 +1,99 @@
-"""订阅管理（源中心模型，与配置卡片一一对应）。
-
-每个数据源在插件 config 里是一张卡片：``src_<key> = {enabled, schedule, targets}``，
-其中 ``targets`` 是该源要推送到的会话 UMO 列表（WebUI 可视化增删，指令也可维护）。
-"订阅全部" = 把 UMO 加入所有源的 targets（显式展开，无 "*" 哨兵）。
-
-持久化：经 Config 直接改 ``src_<key>.targets`` 并 ``save()`` 落盘（参照 bilicard）。
-本模块不依赖 AstrBot，可用 ``Config(普通 dict)`` 单测。
-"""
-
-from typing import List
+"""按会话和按源管理同一份订阅名单，暂停状态独立于来源选择。"""
 
 from .config import Config
-from .targets import targets
+from .targets import target, targets
 
 
 def conf_key(source_key: str) -> str:
-    """源 key -> 配置卡片键。"""
     return f"src_{source_key}"
 
 
 class SubscriptionStore:
-    def __init__(self, cfg: Config, all_keys: List[str], platform=lambda: ""):
+    def __init__(self, cfg: Config, all_keys: list[str], platform=lambda: ""):
         self.platform = platform
-        self._config = cfg.raw
-        self._save = cfg.save
+        self.cfg = cfg
         self._all_keys = list(all_keys)
 
-    # ------------------------------------------------------------------ #
-    # 底层
-    # ------------------------------------------------------------------ #
-    def _src(self, key: str) -> dict:
-        """取（必要时创建）某源的配置卡片，确保 targets 为 list。"""
-        ck = conf_key(key)
-        d = self._config.get(ck)
-        if not isinstance(d, dict):
-            d = {}
-            self._config[ck] = d
-        if not isinstance(d.get("targets"), list):
-            d["targets"] = []
-        return d
-
-    def targets_of(self, key: str) -> List[str]:
-        """某源的订阅会话 UMO 列表（去空白）。"""
-        d = self._config.get(conf_key(key))
-        if not isinstance(d, dict) or not isinstance(d.get("targets"), list):
+    def targets_of(self, key: str) -> list[str]:
+        """查看全部订阅者，包含已暂停会话。"""
+        values = self.cfg.src(key).get("targets")
+        if not isinstance(values, list):
             return []
-        return targets(d["targets"], self.platform(), strict=False)
+        return targets(values, self.platform(), strict=False)
 
-    # ------------------------------------------------------------------ #
-    # 指令 / 批量
-    # ------------------------------------------------------------------ #
+    def delivery_targets(self, key: str) -> list[str]:
+        """实际发送时同时检查会话开关。"""
+        paused = self.cfg.paused_targets(self.platform())
+        return [umo for umo in self.targets_of(key) if umo not in paused]
+
+    def list_for_umo(self, umo: str) -> list[str]:
+        umo = target(umo, self.platform())
+        return [key for key in self._all_keys if umo in self.targets_of(key)]
+
+    def is_paused(self, umo: str) -> bool:
+        platform = self.platform()
+        return target(umo, platform) in self.cfg.paused_targets(platform)
+
+    def _commit(self, changes: dict) -> None:
+        """整组来源只保存一次，写入失败时恢复内存中的订阅。"""
+        if not changes:
+            return
+        config = self.cfg.raw
+        old = {k: config[k] for k in changes if k in config}
+        config.update(changes)
+        try:
+            self.cfg.save()
+        except Exception:
+            for key in changes:
+                if key not in old:
+                    config.pop(key, None)
+            config.update(old)
+            raise
+
+    def _membership(self, values, umo: str, include: bool):
+        """只改指定会话，保留其他平台暂时不可解析的旧记录。"""
+        platform = self.platform()
+        values = values if isinstance(values, list) else []
+        if (umo in targets(values, platform, strict=False)) == include:
+            return None
+        if include:
+            return [*values, umo]
+        return [v for v in values if umo not in targets([v], platform, strict=False)]
+
+    def set_paused(self, umo: str, paused: bool) -> None:
+        umo = target(umo, self.platform())
+        values = self._membership(self.cfg.get("paused_targets"), umo, paused)
+        if values is not None:
+            self._commit({"paused_targets": values})
+
+    def _set_membership(self, umo: str, states: dict[str, bool]) -> int:
+        umo = target(umo, self.platform())
+        changes = {}
+        for key, include in states.items():
+            if key not in self._all_keys:
+                raise ValueError("未知资讯源，请检查名称。")
+            card = self.cfg.src(key)
+            values = self._membership(card.get("targets"), umo, include)
+            if values is not None:
+                changes[conf_key(key)] = {**card, "targets": values}
+        self._commit(changes)
+        return len(changes)
+
+    def set_for_umo(self, umo: str, keys=None) -> int:
+        """替换该会话的内置源选择。省略表示全部，空列表表示全部退订。"""
+        selected = set(self._all_keys if keys is None else keys)
+        if selected.difference(self._all_keys):
+            raise ValueError("未知资讯源，请检查名称。")
+        return self._set_membership(umo, {k: k in selected for k in self._all_keys})
+
     def add(self, umo: str, key: str) -> bool:
-        d = self._src(key)
-        if umo in self.targets_of(key):
-            return False
-        d["targets"].append(umo)
-        self._save()
-        return True
+        return bool(self._set_membership(umo, {key: True}))
 
     def remove(self, umo: str, key: str) -> bool:
-        d = self._src(key)
-        if umo not in self.targets_of(key):
-            return False
-        d["targets"] = [
-            x
-            for x in d["targets"]
-            if umo not in targets([x], self.platform(), strict=False)
-        ]
-        self._save()
-        return True
+        return bool(self._set_membership(umo, {key: False}))
 
     def add_all(self, umo: str) -> int:
-        """把 umo 加入所有源的 targets，返回新增到的源数量。"""
-        n = 0
-        for key in self._all_keys:
-            d = self._src(key)
-            if umo not in self.targets_of(key):
-                d["targets"].append(umo)
-                n += 1
-        if n:
-            self._save()
-        return n
+        return self.set_for_umo(umo)
 
     def remove_all(self, umo: str) -> int:
-        """把 umo 从所有源的 targets 移除，返回移除的源数量。"""
-        n = 0
-        for key in self._all_keys:
-            d = self._src(key)
-            if umo in self.targets_of(key):
-                d["targets"] = [
-                    x
-                    for x in d["targets"]
-                    if umo not in targets([x], self.platform(), strict=False)
-                ]
-                n += 1
-        if n:
-            self._save()
-        return n
-
-    def list_for_umo(self, umo: str) -> List[str]:
-        """某会话订阅了哪些源（key 列表）。"""
-        return [key for key in self._all_keys if umo in self.targets_of(key)]
+        return self.set_for_umo(umo, [])

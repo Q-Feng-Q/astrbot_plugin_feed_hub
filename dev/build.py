@@ -16,6 +16,7 @@ FILES = (
     "docker-compose.yml",
     "pages/settings/index.html",
     "pages/settings/style.css",
+    "pages/settings/sessions.js",
     "pages/settings/app.js",
 )
 

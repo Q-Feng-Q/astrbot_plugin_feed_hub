@@ -324,31 +324,64 @@ function settingsPage() {
     )
     .join('');
 }
+const sessions = createSessionPanel({
+  $,
+  esc,
+  config: () => state.config,
+  allRows,
+  normalize,
+  dailyPlan,
+  changed,
+  render,
+  notice,
+});
+let bulkOpen = false;
 function targetsPage() {
   const rows = allRows();
-  const unique = [...new Set(rows.flatMap((r) => r.obj.targets))];
-  $('content').innerHTML = `<div class="box"><h2>批量管理会话</h2>
-    <p>群号自动匹配唯一的 QQ 平台。多个平台时请指定平台 ID。完整会话始终使用自身的平台。</p>
-    <div class="grid">${globalField('group_platform', state.platforms.length ? '已连接 ' + state.platforms.join('、') : '可手动输入平台 ID。', true)}
-    <datalist id="adapters">${state.platforms.map((p) => '<option value="' + esc(p) + '"></option>').join('')}</datalist>
-    ${dest(bulk)}</div>
+  const platformField = globalField(
+    'group_platform',
+    state.platforms.length
+      ? '已连接 ' + state.platforms.join('、') + '。留空时自动匹配唯一的 QQ 平台。'
+      : '可手动输入平台 ID。填写完整会话时无需指定。',
+    true,
+  );
+  const newTargets = bind(sessions.entry, 'targets', 'list');
+  $('content').innerHTML =
+    sessions.page(newTargets, platformField, state.platforms) +
+    `
+    <details id="bulkOptions" class="box" ${bulkOpen ? 'open' : ''}>
+    <summary>批量添加或移除指定来源</summary>
+    <p>仅增减勾选的来源，保留各会话的其他订阅。</p>
+    <div class="grid">${dest(bulk)}</div>
     <div class="slot"><h3>选择来源</h3><button id="selectAll">全选 / 取消全选</button></div>
     <div class="checks">${rows.map(({ obj, name }, i) => `<label><input type="checkbox" data-choose="${i}" ${chosen.has(obj) ? 'checked' : ''}> ${esc(name)}</label>`).join('')}</div>
-    <div class="actions"><button data-bulk="add">添加到所选来源</button><button class="danger" data-bulk="remove">从所选来源移除</button></div></div>
-    <div class="box"><h2>已设会话 · ${unique.length}</h2>
-    ${
-      unique
-        .map(
-          (t) =>
-            `<div class="field"><strong>${esc(t)}</strong><small>${esc(
-              rows
-                .filter((r) => r.obj.targets.includes(t))
-                .map((r) => r.name)
-                .join('、'),
-            )}</small></div>`,
-        )
-        .join('<br>') || '<p>尚未配置推送会话。</p>'
-    }</div>`;
+    <div class="actions"><button data-bulk="add">添加到所选来源</button><button class="danger" data-bulk="remove">从所选来源移除</button></div></details>`;
+  $('bulkOptions').ontoggle = ({ target }) => {
+    bulkOpen = target.open;
+  };
+  sessions.drawList();
+  if (!groupCache)
+    readGroups().catch(() => {
+      /* 名称不可用时仍显示完整会话。 */
+    });
+}
+function readGroups() {
+  if (!groupCache) {
+    const pending = request('apiPost', { action: 'groups' })
+      .then((result) => {
+        if (groupCache === pending) {
+          sessions.setNames([...result.recent, ...result.groups]);
+          if (result.failed) groupCache = null;
+        }
+        return result;
+      })
+      .catch((error) => {
+        if (groupCache === pending) groupCache = null;
+        throw error;
+      });
+    groupCache = pending;
+  }
+  return groupCache;
 }
 function render() {
   bindings = [];
@@ -369,6 +402,7 @@ async function request(method, body = {}) {
   return result.status === 'ok' ? result.data : result;
 }
 function normalize(t) {
+  t = String(t).trim();
   const platform =
     state.config.group_platform.trim() || (state.platforms.length === 1 ? state.platforms[0] : '');
   return platform && /^[1-9]\d*$/.test(t) ? platform + ':GroupMessage:' + t : t;
@@ -463,6 +497,7 @@ function showChoices() {
 }
 async function openPicker(ref) {
   const binding = bindings[ref];
+  $('apply').textContent = binding.obj === sessions.entry ? '下一步，选择资讯' : '应用所选会话';
   const current = (picker = { binding, added: new Set(binding.obj.targets.map(normalize)) });
   $('find').value = '';
   $('picker').showModal();
@@ -470,13 +505,13 @@ async function openPicker(ref) {
   for (const value of current.added) choices.set(value, '');
   for (const { obj } of allRows())
     for (const value of obj.targets) choices.set(normalize(value), '');
+  for (const id of state.config.paused_targets) choices.set(normalize(id), '');
   directory = Array.from(choices, ([umo, name]) => ({ umo, name }));
   showChoices();
   $('scan').textContent = '正在读取最近会话和 QQ 群…';
   try {
-    const result = groupCache || (await request('apiPost', { action: 'groups' }));
+    const result = await readGroups();
     if (picker !== current) return;
-    if (!result.failed) groupCache = result;
     for (const g of [...result.recent, ...result.groups])
       choices.set(g.umo, g.name || choices.get(g.umo) || '');
     directory = Array.from(choices, ([umo, name]) => ({ umo, name }));
@@ -505,6 +540,11 @@ $('apply').onclick = () => {
   const { obj, key } = picker.binding;
   obj[key] = [...picker.added];
   $('picker').close();
+  if (obj === sessions.entry) {
+    $('sessionInput').value = obj[key].join('，');
+    if (obj[key].length) sessions.openNew();
+    return;
+  }
   if (obj !== bulk) changed();
   render();
 };
@@ -546,6 +586,10 @@ function handleInput({ target: el }) {
     const [hour, minute] = el.value.split(':');
     obj[key] = el.value ? Number(minute) + ' ' + Number(hour) + ' * * *' : '';
   } else if (type === 'list') {
+    if (obj === sessions.entry) {
+      obj[key] = [...new Set(el.value.split(/[，,\s]+/).filter(Boolean))];
+      return;
+    }
     const values = lines(el.value);
     obj[key] =
       key === 'targets'
@@ -562,6 +606,11 @@ function handleInput({ target: el }) {
   else if (key.endsWith('_api_key') && !el.value && storedSecrets.has(obj)) obj[key] = null;
   else obj[key] = el.value;
   if (obj !== bulk) changed();
+  if (key === 'group_platform') {
+    $('platformCaption').textContent =
+      obj[key].trim() || (state.platforms.length === 1 ? state.platforms[0] : '请指定平台 ID');
+    sessions.drawList();
+  }
   const article = el.closest('article');
   if (article) {
     if (key === 'targets') {
@@ -682,6 +731,8 @@ async function sync(save = false) {
     if (!result?.schema || !Array.isArray(result.feeds))
       throw new Error('未收到完整配置，请刷新。');
     state = result;
+    state.config.paused_targets ??= [];
+    sessions.reset();
     expanded = new Set(
       save
         ? allRows()

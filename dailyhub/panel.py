@@ -39,7 +39,7 @@ def check_field(key, spec, value, old, platform):
         raise ValueError(f"{label} 应在 {bounds['min']} 到 {bounds['max']} 之间。")
     if kind == "list":
         values = words(value)
-        if key == "targets":
+        if key in {"targets", "paused_targets"}:
             return targets(values, platform)
         return [http_url(url) for url in values]
     if kind == "string" and isinstance(value, str):
@@ -79,16 +79,16 @@ def check_field(key, spec, value, old, platform):
 
 def feed_list(data):
     return [
-        dict(
-            key=key,
-            name=f["name"],
-            url=f["url"],
-            enabled=f.get("enabled", True),
-            targets=f["targets"],
-            keywords=f.get("keywords", []),
-            exclude=f.get("exclude", []),
-            filters=f.get("filters", {}),
-        )
+        {
+            "key": key,
+            "name": f["name"],
+            "url": f["url"],
+            "enabled": f.get("enabled", True),
+            "targets": f["targets"],
+            "keywords": f.get("keywords", []),
+            "exclude": f.get("exclude", []),
+            "filters": f.get("filters", {}),
+        }
         for key, f in data.get("feeds", {}).items()
     ]
 
@@ -100,7 +100,7 @@ def revision(config, feeds):
 
 def rebuild(data, rows, platform):
     if not isinstance(rows, list):
-        raise ValueError("RSS 列表缺失，请刷新。")
+        raise TypeError("RSS 列表缺失，请刷新。")
     old = data.get("feeds", {})
     fresh, renamed = {}, {}
     for row in rows:
@@ -174,29 +174,29 @@ class Panel:
         ]:
             if obj[key]:
                 obj[key] = None
-        return dict(
-            config=config,
-            feeds=feeds,
-            revision=rev,
-            schema=SCHEMA,
-            providers=provider_ids(self.plugin.context),
-            platforms=[name for name, _ in platforms(self.plugin.context)],
-            sources=[
-                dict(
-                    key=s.key,
-                    name=s.name,
-                    category=s.category,
-                    cadence=s.cadence,
-                    command=s.aliases[0],
-                )
+        return {
+            "config": config,
+            "feeds": feeds,
+            "revision": rev,
+            "schema": SCHEMA,
+            "providers": provider_ids(self.plugin.context),
+            "platforms": [name for name, _ in platforms(self.plugin.context)],
+            "sources": [
+                {
+                    "key": s.key,
+                    "name": s.name,
+                    "category": s.category,
+                    "cadence": s.cadence,
+                    "command": s.aliases[0],
+                }
                 for s in sources.SOURCES
             ],
-            pending=len(data.get("pending", [])),
-            feed_status={
+            "pending": len(data.get("pending", [])),
+            "feed_status": {
                 key: {"checked": f.get("checked"), "failed": f.get("failed", False)}
                 for key, f in data.get("feeds", {}).items()
             },
-        )
+        }
 
     async def save(self, payload):
         plugin = self.plugin

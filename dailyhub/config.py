@@ -12,7 +12,10 @@
 不依赖 AstrBot，可用普通 dict 构造，便于脱框架单测。
 """
 
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
+
+from .targets import targets
 
 # 顶层标量默认值（与 _conf_schema.json 保持一致；list/dict 型默认见各自调用处）
 DEFAULTS: dict = {
@@ -47,10 +50,10 @@ class Config:
 
     def get(self, key: str, default: Any = None) -> Any:
         """取顶层配置；缺省时优先回退 DEFAULTS，再回退入参 default。"""
-        fallback = DEFAULTS[key] if key in DEFAULTS else default
+        fallback = DEFAULTS.get(key, default)
         return self.raw.get(key, fallback)
 
-    def int(self, key: str, default: Optional[int] = None) -> int:
+    def int(self, key: str, default: int | None = None) -> int:
         """取整型配置（容错：空/非法回退默认）。"""
         base = default if default is not None else DEFAULTS.get(key, 0)
         try:
@@ -60,6 +63,10 @@ class Config:
 
     def bool(self, key: str) -> bool:
         return bool(self.get(key))
+
+    def paused_targets(self, platform: str) -> set[str]:
+        """按完整会话匹配暂停名单，群聊和私聊即使号码相同也互不影响。"""
+        return set(targets(self.get("paused_targets") or [], platform, strict=False))
 
     def src(self, key: str) -> dict:
         """取某源的配置卡片（``src_<key>``）；不存在或类型不符返回空 dict。"""
