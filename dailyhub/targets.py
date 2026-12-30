@@ -30,7 +30,7 @@ def target(value, platform):
     if re.fullmatch(r"[1-9][0-9]*", value):
         if not platform:
             raise ValueError(
-                "请在通用设置指定群号对应的平台，或填写 /sid 获取的完整会话。"
+                "请在系统设置指定群号对应的平台，或填写 /sid 获取的完整会话。"
             )
         value = f"{platform}:GroupMessage:{value}"
     if not re.fullmatch(

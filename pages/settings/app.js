@@ -27,63 +27,49 @@ let api,
   query = '',
   filter = '';
 let bindings = [],
-  expanded = new Set(),
-  bulk = { targets: [] },
-  chosen = new Set();
+  expanded = new Set();
+let autosaveTimer,
+  saving,
+  editSequence = 0;
+const openedGroups = new Set();
 let picker,
   directory = [],
   groupCache;
-const scheduleModes = new WeakMap();
 const storedSecrets = new WeakSet();
-function clockTime(plan) {
-  const match = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(plan);
-  return match && +match[1] < 60 && +match[2] < 24
-    ? match[2].padStart(2, '0') + ':' + match[1].padStart(2, '0')
-    : '';
-}
-function scheduleField(obj) {
-  const value = obj.schedule;
-  const mode =
-    scheduleModes.get(obj) ||
-    (!value ? 'inherit' : value === 'off' ? 'off' : clockTime(value) ? 'daily' : 'cron');
-  const options = [
-    ['inherit', '跟随默认计划'],
-    ['off', '仅手动获取'],
-    ['daily', '每天定时'],
-    ['cron', '自定义 Cron'],
-  ];
-  const ref = bind(obj, 'schedule', 'mode');
-  let editor = '';
-  if (mode === 'daily') {
-    editor = `<input aria-label="每日发送时间" type="time" data-ref="${bind(obj, 'schedule', 'clock')}" value="${clockTime(value)}" required>`;
-  } else if (mode === 'cron') {
-    editor = `<input aria-label="自定义 Cron" type="text" data-ref="${bind(obj, 'schedule', 'cron')}" value="${esc(value)}" placeholder="0 9 * * *" required>`;
-  }
-  return `<div class="field wide"><label for="f${ref}">推送计划</label>
-    <div class="schedule"><select id="f${ref}" data-ref="${ref}">${options.map(([key, text]) => '<option value="' + key + '" ' + (mode === key ? 'selected' : '') + '>' + text + '</option>').join('')}</select>${editor}</div>
-    <small>${mode === 'cron' ? '按分、时、日、月、周填写。例如 0 9,18 * * * 每天 9 点和 18 点发送。' : mode === 'inherit' ? '在通用设置中修改每日源时间和实时源计划。' : mode === 'off' ? '保留订阅名单，停止自动推送。' : '按 AstrBot 服务器时间发送。'}</small></div>`;
-}
+const manualInputs = new WeakMap();
+let messageTimer;
+const schedules = createScheduleEditor({ bind, esc });
 function notice(message = '', error = false) {
+  clearTimeout(messageTimer);
+  if (message && !error) messageTimer = setTimeout(() => notice(), 4200);
   $('notice').textContent = message;
   $('notice').hidden = !message;
   $('notice').className = error ? 'error' : '';
 }
+function saveStatus(label, retry = false) {
+  $('save').textContent = label;
+  $('save').disabled = !retry;
+  $('save').classList.toggle('warn', retry);
+}
 function changed() {
   dirty = true;
-  $('save').hidden = false;
-  $('save').disabled = false;
-  $('save').textContent = '保存更改 •';
+  editSequence++;
+  $('undo').hidden = true;
+  clearTimeout(autosaveTimer);
+  saveStatus('待自动保存…');
   notice();
   summary();
+  autosaveTimer = setTimeout(flush, 650);
 }
 function summary() {
+  manager.stats();
   if (tab === 'history') {
-    $('summary').textContent = '运营记录 · 最近 72 小时 · 本地时间';
+    $('summary').textContent = '最近 72 小时 · 按服务器日期筛选';
     return;
   }
-  if (tab === 'targets' && !dirty) {
+  if (tab === 'targets') {
     $('summary').textContent = state.config.push_enabled
-      ? '首次开启默认全选 · 开关和方案自动保存'
+      ? '首次开启默认全选 · 点会话名看今日计划'
       : '主动推送已暂停 · 会话设置仍会保存';
     return;
   }
@@ -105,7 +91,7 @@ function toggle(obj, key, label, short = false) {
   return `<label class="switch"><input type="checkbox" role="switch" aria-label="${esc(label)}" data-ref="${bind(obj, key, 'bool')}" ${obj[key] ? 'checked' : ''}><span>${short ? (obj[key] ? '已启用' : '已关闭') : esc(label)}</span></label>`;
 }
 function field(obj, key, label, spec = {}, hint = '', wide = false) {
-  if (key === 'schedule') return scheduleField(obj);
+  if (key === 'schedule' || key === 'hot_push_cron') return schedules.field(obj, key);
   const value = obj[key],
     type = spec.type || 'string';
   if (type === 'bool') return toggle(obj, key, label);
@@ -135,12 +121,7 @@ function field(obj, key, label, spec = {}, hint = '', wide = false) {
           : 'text';
     const bounds = spec.slider || { min: 1, max: 100 };
     const limit = type === 'int' ? `min="${bounds.min}" max="${bounds.max}" step="1" required` : '';
-    const placeholder =
-      value === null
-        ? '已配置，留空保留原值'
-        : key === 'schedule'
-          ? '默认计划 · off · 0 9 * * *'
-          : '';
+    const placeholder = value === null ? '已配置，留空保留原值' : '';
     control = `<input ${ref} type="${inputType}" value="${esc(value)}" ${limit} placeholder="${placeholder}" autocomplete="off" ${key === 'group_platform' ? 'list="adapters"' : key === 'llm_provider_id' ? 'list="providers"' : ''}>`;
   }
   if (key === 'group_platform')
@@ -153,23 +134,33 @@ function field(obj, key, label, spec = {}, hint = '', wide = false) {
       '<datalist id="providers">' +
       state.providers.map((id) => '<option value="' + esc(id) + '"></option>').join('') +
       '</datalist>';
-  const button =
-    key === 'targets'
-      ? `<button data-pick="${id}">选择会话</button>`
-      : value === null
-        ? `<button data-clear="${id}">清除密钥</button>`
-        : '';
+  const button = isSecret
+    ? `<button data-clear="${id}" ${value === null ? '' : 'hidden'}>清除密钥</button>`
+    : '';
   return `<div class="field ${wide ? 'wide' : ''}"><div class="slot"><label for="f${id}">${esc(label)}</label>${button}</div>${control}${hint ? '<small>' + esc(hint) + '</small>' : ''}</div>`;
 }
-function dest(obj) {
-  return field(
-    obj,
-    'targets',
-    '推送会话',
-    { type: 'list' },
-    '完整会话每行一个，多个群号可用逗号分隔。留空时不推送。',
-    true,
+function targetChips(obj, ref) {
+  return (
+    obj.targets
+      .map((raw, i) => {
+        const id = normalize(raw);
+        return `<span class="recipient" title="${esc(id)}"><span>${esc(sessions.describe(id))}</span><button data-drop="${ref},${i}" aria-label="移除${esc(sessions.caption(id))}">×</button></span>`;
+      })
+      .join('') || '<small>还没有接收会话</small>'
   );
+}
+function dest(obj) {
+  const ref = bind(obj, 'targets', 'list');
+  return `<div class="field wide destinations"><div class="slot"><strong>推送会话</strong><button data-pick="${ref}">＋ 选择会话</button></div>
+  <div class="recipients" data-chips="${ref}">${targetChips(obj, ref)}</div>
+  <details ${manualInputs.has(obj) ? 'open' : ''}><summary>手动添加群号或完整会话</summary>
+  <div class="manual-dest"><textarea aria-label="手动添加推送会话" rows="2" placeholder="多个群号用逗号分隔，完整会话每行一个" data-manual="${ref}">${esc(manualInputs.get(obj))}</textarea><button data-add-targets="${ref}">添加会话</button></div></details></div>`;
+}
+function refreshChips() {
+  for (const box of document.querySelectorAll('[data-chips]')) {
+    const ref = box.dataset.chips;
+    if (bindings[ref]) box.innerHTML = targetChips(bindings[ref].obj, ref);
+  }
 }
 function globalField(key, hint = '', wide = false) {
   const spec = state.schema[key];
@@ -179,13 +170,8 @@ function dailyPlan(source) {
   const opts = state.config['src_' + source.key];
   if (!opts.enabled) return '已关闭';
   if (!state.config.push_enabled) return '推送已暂停';
-  if (opts.schedule)
-    return opts.schedule === 'off'
-      ? '仅手动'
-      : clockTime(opts.schedule)
-        ? '每天 ' + clockTime(opts.schedule)
-        : opts.schedule;
-  if (source.cadence !== 'daily') return state.config.hot_push_cron || '仅手动';
+  if (opts.schedule) return schedules.describe(opts.schedule);
+  if (source.cadence !== 'daily') return schedules.describe(state.config.hot_push_cron);
   const time = state.config.daily_push_time;
   if (!time) return '仅手动';
   const [h, m] = time.split(':').map(Number);
@@ -195,16 +181,30 @@ function dailyPlan(source) {
 }
 function sourceDetail(s, opts) {
   const spec = state.schema['src_' + s.key].items;
-  const hints = {
-    schedule: '留空沿用默认计划，off 仅手动，或填写五段 Cron。',
-    llm_provider_id: '留空使用默认模型。',
-    rawg_api_key: '查询即将发售的游戏需要此密钥。',
-  };
+  const regular = [],
+    advanced = [];
+  for (const [key, entry] of Object.entries(spec)) {
+    if (['targets', 'enabled', 'schedule'].includes(key)) continue;
+    const more = key.endsWith('_api_key') || key === 'llm_provider_id';
+    (more ? advanced : regular).push(
+      field(
+        opts,
+        key,
+        entry.description,
+        entry,
+        key === 'llm_provider_id'
+          ? '留空使用默认模型。'
+          : key === 'rawg_api_key'
+            ? '查询即将发售的游戏需要此密钥。'
+            : '',
+      ),
+    );
+  }
   return (
-    Object.entries(spec)
-      .filter(([k]) => !['targets', 'enabled'].includes(k))
-      .map(([k, v]) => field(opts, k, v.description, v, hints[k]))
-      .join('') + dest(opts)
+    schedules.field(opts, 'schedule') +
+    dest(opts) +
+    regular.join('') +
+    (advanced.length ? fold('src_' + s.key, '高级设置 · 模型与接口', advanced.join('')) : '')
   );
 }
 function rssDetail(f, i) {
@@ -218,7 +218,7 @@ function rssDetail(f, i) {
     `<div class="wide">
       <div class="slot"><button data-rules="${i}">按会话设置过滤词</button>
       <small>${overrides.length ? overrides.length + ' 个会话有单独设置' : '所有会话沿用订阅设置'}</small></div>
-      ${overrides.map((umo, j) => `<div class="slot"><small>${esc(umo)}</small><button data-reset="${i},${j}">恢复通用过滤</button></div>`).join('')}
+      ${overrides.map((umo, j) => `<div class="slot"><small>${esc(sessions.describe(umo))}</small><button data-reset="${i},${j}">恢复通用过滤</button></div>`).join('')}
     </div>` +
     `<div class="wide"><button class="danger" data-remove="${i}">删除订阅</button></div>`
   );
@@ -276,7 +276,7 @@ function renderList() {
         <span class="identity"><span class="badge tone${rss ? 2 : i % 4}">${rss ? 'RSS' : marks[i] || '讯'}</span>
         <span><strong>${esc(name)}</strong><small>${esc(note)}</small></span></span>
         <span class="plan ${plan === '抓取失败' ? 'warn' : ''}">${esc(plan)}${last ? '<small>' + esc(last) + '</small>' : ''}</span><span class="count ${obj.targets.length ? '' : 'none'}">${obj.targets.length ? obj.targets.length + ' 个会话' : '未设会话'}</span>
-        <span class="chevron">⌄</span></button>${toggle(obj, 'enabled', '启用' + name, true)}</div>
+        <span class="chevron">⌄</span></button><button data-preview="${i}" class="preview-button" aria-label="预览${esc(name)}">预览</button>${toggle(obj, 'enabled', '启用' + name, true)}</div>
       ${open ? '<div class="detail"><div class="grid">' + (rss ? rssDetail(obj, i) : sourceDetail(s, obj)) + '</div></div>' : ''}
     </article>`;
       })
@@ -293,7 +293,12 @@ function filterList() {
       : allRows().slice(state.sources.length);
   for (const article of document.querySelectorAll('article')) {
     const { obj, name, s } = rows[article.dataset.index];
-    const matches = [name, s?.command, ...obj.targets]
+    const matches = [
+      name,
+      s?.command,
+      ...obj.targets,
+      ...obj.targets.map((t) => sessions.caption(normalize(t))),
+    ]
       .join(' ')
       .toLowerCase()
       .includes(query.toLowerCase());
@@ -304,50 +309,68 @@ function filterList() {
   }
   $('empty').hidden = visible > 0;
 }
+function fold(key, title, html) {
+  return `<details class="box wide advanced" data-fold="${key}" ${openedGroups.has(key) ? 'open' : ''}><summary>${esc(title)}</summary><div class="grid">${html}</div></details>`;
+}
+$('content').addEventListener(
+  'toggle',
+  ({ target }) => {
+    const key = target.dataset.fold;
+    if (key && target.isConnected) target.open ? openedGroups.add(key) : openedGroups.delete(key);
+  },
+  true,
+);
 function settingsPage() {
-  const sections = [
-    [
-      '功能开关',
-      ['push_enabled', 'rss_enabled', 'enable_get_commands', 'llm_tool_enabled', 'enable_dedup'],
-    ],
-    [
-      '时间与输出',
-      [
-        'daily_push_time',
-        'hot_push_cron',
-        'rss_poll_interval',
-        'list_top_n',
+  const form = (keys) =>
+    keys
+      .map((k) =>
+        globalField(
+          k,
+          {
+            daily_push_time: '按服务器时间发送，三个每日源依次错开一分钟。留空仅手动获取。',
+            shortlink_valid_days: '设为 0 表示永久有效。',
+            group_platform: '只填群号时使用。留空自动匹配唯一的 QQ 平台。',
+          }[k],
+          k === 'api_fallback_hosts',
+        ),
+      )
+      .join('');
+  $('content').innerHTML =
+    `<div class="box"><h2>功能开关</h2><div class="grid">${form(['push_enabled', 'rss_enabled', 'enable_get_commands', 'llm_tool_enabled', 'enable_dedup'])}</div></div>
+    <div class="box"><h2>时间与输出</h2><div class="grid">${form(['daily_push_time', 'list_top_n', 'hot_push_cron', 'rss_poll_interval'])}</div></div>` +
+    fold(
+      'api',
+      '数据接口与超时',
+      form([
+        'api_base_url',
+        'ai_rss_url',
+        'api_fallback_hosts',
         'render_timeout',
         'request_timeout',
-      ],
-    ],
-    ['数据接口', ['api_base_url', 'ai_rss_url', 'api_fallback_hosts']],
-    [
-      '短链服务',
-      [
+      ]),
+    ) +
+    fold(
+      'short',
+      '短链服务与密钥',
+      form([
         'shortlink_api_base',
         'shortlink_api_key',
         'shortlink_domain',
         'shortlink_valid_days',
         'shortlink_timeout',
-      ],
-    ],
-  ];
-  const hints = {
-    daily_push_time: '使用服务器时间，三个每日源依次错开一分钟。',
-    hot_push_cron: '留空仅手动获取，或填五段 Cron。',
-    shortlink_valid_days: '设为 0 表示永久有效。',
-  };
-  $('content').innerHTML =
-    sections
-      .map(
-        ([title, keys]) => `<div class="box"><h2>${title}</h2>
-    <div class="grid">${keys.map((k) => globalField(k, hints[k], k === 'api_fallback_hosts')).join('')}</div></div>`,
-      )
-      .join('') +
-    `<details class="box platform-options"><summary>高级设置 · 群号对应的平台</summary>${globalField('group_platform', '仅填写群号时使用。留空自动匹配唯一的 QQ 平台，完整会话无需设置。', true)}</details>`;
+      ]),
+    ) +
+    fold('platform', '群号对应的平台', form(['group_platform']));
 }
-const historyPanel = createHistoryPanel({ $, esc, request });
+const historyPanel = createHistoryPanel({
+  $,
+  esc,
+  request,
+  describe: (id) => sessions.describe(id),
+  findSource: (name) => allRows().find((r) => r.name === name)?.key,
+  preview: (data) => manager.preview(data),
+  overview: () => manager.overview(),
+});
 const sessions = createSessionPanel({
   $,
   esc,
@@ -357,30 +380,27 @@ const sessions = createSessionPanel({
   dailyPlan,
   quick,
   notice,
+  preferences: () => state.ui,
+  timetable: (id) => manager.timetable(id),
 });
-let bulkOpen = false;
+const manager = createManager({
+  $,
+  esc,
+  post: (payload) => request('apiPost', payload),
+  getState: () => state,
+  allRows,
+  sessions,
+  normalize,
+  flush,
+  go,
+  openPicker,
+  addFeed,
+  removeFeed,
+  historyPanel,
+  openGroup: (key) => openedGroups.add(key),
+});
 function targetsPage() {
-  const rows = allRows();
-  if (dirty) {
-    $('content').innerHTML =
-      '<div class="box pending-draft"><h2>其他栏目有未保存的更改</h2><p>群聊推送会自动保存。请先保存更改，或刷新放弃草稿，再调整会话。</p><button class="primary" id="saveDraft">保存并继续</button></div>';
-    $('saveDraft').onclick = () => sync(true);
-    return;
-  }
-  const newTargets = bind(sessions.entry, 'targets', 'list');
-  $('content').innerHTML =
-    sessions.page(newTargets, state.platforms) +
-    `
-    <details id="bulkOptions" class="box" ${bulkOpen ? 'open' : ''}>
-    <summary>高级设置 · 批量增减来源</summary>
-    <p>仅增减勾选的来源，保留各会话的其他订阅。添加到新会话时会直接开启推送。</p>
-    <div class="grid">${dest(bulk)}</div>
-    <div class="slot"><h3>选择来源</h3><button id="selectAll">全选 / 取消全选</button></div>
-    <div class="checks">${rows.map(({ obj, name }, i) => `<label><input type="checkbox" data-choose="${i}" ${chosen.has(obj) ? 'checked' : ''}> ${esc(name)}</label>`).join('')}</div>
-    <div class="actions"><button data-bulk="add">添加到所选来源</button><button class="danger" data-bulk="remove">从所选来源移除</button></div></details>`;
-  $('bulkOptions').ontoggle = ({ target }) => {
-    if (target.isConnected) bulkOpen = target.open;
-  };
+  $('content').innerHTML = sessions.page(bind(sessions.entry, 'targets', 'list'), state.platforms);
   sessions.drawList();
   if (!groupCache)
     readGroups().catch(() => {
@@ -393,6 +413,8 @@ function readGroups() {
       .then((result) => {
         if (groupCache === pending) {
           sessions.setDirectory(result);
+          refreshChips();
+          manager.stats();
           if (result.failed) groupCache = null;
         }
         return result;
@@ -411,7 +433,7 @@ function readGroups() {
 function render() {
   bindings = [];
   historyPanel.stop();
-  $('save').hidden = ['targets', 'history'].includes(tab) && !dirty;
+
   $('reload').textContent = tab === 'history' ? '刷新记录' : '刷新';
   summary();
   $('controls').innerHTML = '';
@@ -460,7 +482,7 @@ function openRules(feed) {
     return;
   }
   ruleDraft = { feed, filters: copy(feed.filters || {}) };
-  $('ruleSession').replaceChildren(...ids.map((id) => new Option(id, id)));
+  $('ruleSession').replaceChildren(...ids.map((id) => new Option(sessions.describe(id), id)));
   showRuleSession();
   $('rules').showModal();
 }
@@ -490,77 +512,153 @@ $('applyRules').onclick = () => {
   changed();
   render();
 };
+function showUndo(result, session = false) {
+  $('undo').hidden = !result.undo_token;
+  $('undo').onclick = () =>
+    quick(
+      { action: session ? 'undo_sessions' : 'undo', token: result.undo_token },
+      '已撤销上一次修改。',
+    );
+}
+function checkSnapshot(data) {
+  if (!data?.revision || !data.config || !Array.isArray(data.feeds) || !data.schema)
+    throw new Error('未收到完整配置，请刷新确认。');
+  data.config.paused_targets ??= [];
+  data.ui ??= { plans: [], pinned: [] };
+}
+function adopt(result) {
+  const keep = new Set(
+    state
+      ? allRows()
+          .filter((r) => expanded.has(r.obj))
+          .map((r) => r.key)
+      : [],
+  );
+  state = result;
+  expanded.clear();
+  for (const r of allRows()) if (keep.has(r.key)) expanded.add(r.obj);
+}
+// 输入期间不重建表单。仅将服务器确认过的值写回未再修改的字段，尤其是密钥占位符和订阅键。
+function reconcile(data, submitted, refs) {
+  function syncValues(obj, old, received) {
+    for (const [key, value] of Object.entries(received)) {
+      if (key.startsWith('src_')) syncValues(obj[key], old[key], value);
+      else if (key === 'key' || JSON.stringify(obj[key]) === JSON.stringify(old[key]))
+        obj[key] = value;
+      if (key.endsWith('_api_key')) {
+        if (value === null) storedSecrets.add(obj);
+        else storedSecrets.delete(obj);
+      }
+    }
+  }
+  syncValues(state.config, submitted.config, data.config);
+  refs.forEach((feed, i) => syncValues(feed, submitted.feeds[i], data.feeds[i]));
+  for (const key of ['revision', 'ui', 'pending', 'feed_status']) state[key] = data[key];
+  for (const field of document.querySelectorAll('input[type=password][data-ref]')) {
+    const { obj, key } = bindings[field.dataset.ref];
+    const clear = field.closest('.field').querySelector('[data-clear]');
+    if (clear) clear.hidden = obj[key] !== null;
+    if (obj[key] === null && field !== document.activeElement) {
+      field.value = '';
+      field.placeholder = '已配置，留空保留原值';
+    }
+  }
+  refreshChips();
+}
+async function saveOnce() {
+  const seq = editSequence;
+  saveStatus('正在保存…');
+  try {
+    for (const { s, obj, name } of allRows()) {
+      if (s && schedules.missing(obj, 'schedule'))
+        throw new Error('请为「' + name + '」填写发送时间或计划。');
+    }
+    if (schedules.missing(state.config, 'hot_push_cron'))
+      throw new Error('请补全实时资讯默认计划。');
+    const submitted = copy({
+      action: 'save',
+      revision: state.revision,
+      config: state.config,
+      feeds: state.feeds,
+    });
+    const refs = [...state.feeds];
+    const result = await request('apiPost', submitted);
+    checkSnapshot(result);
+    reconcile(result, submitted, refs);
+    if (editSequence === seq) {
+      dirty = false;
+      showUndo(result);
+      saveStatus('已自动保存');
+      notice();
+      summary();
+      if (tab === 'targets') sessions.drawList();
+    }
+    return true;
+  } catch (error) {
+    if (editSequence === seq) {
+      saveStatus('重试保存', true);
+      notice('尚未保存 · ' + (error.message || '请检查配置并重试。'), true);
+      return false;
+    }
+    return true;
+  }
+}
+async function flush() {
+  clearTimeout(autosaveTimer);
+  while (dirty) {
+    if ($('discard').open) return false;
+    if (!saving) {
+      $('reload').disabled = true;
+      saving = saveOnce().finally(() => {
+        saving = null;
+        $('reload').disabled = busy;
+      });
+    }
+    if (!(await saving)) return false;
+  }
+  return true;
+}
 async function quick(change, message, after = sessions.clearPicks) {
-  if (busy || dirty) return;
+  if (busy) return false;
   busy = true;
-  const dialog = document.querySelector('dialog[open]');
+  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
   if (dialog) dialog.inert = true;
   $('workspace').inert = true;
-  $('reload').disabled = true;
-  notice('正在保存…');
+  $('undo').disabled = $('reload').disabled = true;
   try {
+    if (!(await flush())) throw new Error($('notice').textContent);
+    saveStatus('正在保存…');
     const result = await request('apiPost', {
       action: 'sessions',
       revision: state.revision,
       ...change,
     });
-    if (!result?.revision || !result.config || !Array.isArray(result.feeds))
-      throw new Error('未收到完整配置，请刷新确认。');
-    const previous = allRows();
+    checkSnapshot(result);
     const unchanged = result.revision === state.revision;
-    state = result;
-    const keep = (set) =>
-      new Set(
-        allRows()
-          .filter((r, i) => set.has(previous[i]?.obj))
-          .map((r) => r.obj),
-      );
-    expanded = keep(expanded);
-    chosen = keep(chosen);
+    adopt(result);
     after();
     render();
-    notice(unchanged ? '当前设置已符合所选方案。' : message);
-    if (state.undo_token) {
-      const token = state.undo_token;
-      const button = document.createElement('button');
-      button.id = 'undoSessions';
-      button.textContent = '撤销';
-      button.onclick = () => quick({ action: 'undo_sessions', token }, '已撤销上一次会话修改。');
-      $('notice').appendChild(button);
-    }
+    showUndo(result, !change.action || change.action === 'sessions');
+    saveStatus('已自动保存');
+    notice(unchanged ? '已与当前设置一致。' : message);
+    return true;
   } catch (error) {
     const reason = error.message || '保存失败，请刷新后检查。';
     notice(reason, true);
+    if (!dirty) saveStatus('修改未生效');
     if ($('sessionEditor').open) {
       $('sessionHint').textContent = reason;
       $('sessionHint').className = 'warn';
     }
     if ($('copyPlan').open) $('copyHint').textContent = reason;
     sessions.drawList();
+    return false;
   } finally {
     if (dialog) dialog.inert = false;
     busy = false;
     $('workspace').inert = false;
-    $('reload').disabled = false;
+    $('undo').disabled = $('reload').disabled = false;
   }
-}
-function applyBulk(add) {
-  if (!bulk.targets.length || !chosen.size) {
-    notice('请先填写会话并勾选需要修改的来源。', true);
-    return;
-  }
-  const items = allRows()
-    .filter((r) => chosen.has(r.obj))
-    .map((r) => r.key);
-  quick(
-    { mode: add ? 'add' : 'remove', targets: bulk.targets, items },
-    '已更新所选会话的 ' + items.length + ' 个来源。',
-    () => {
-      sessions.clearPicks();
-      chosen.clear();
-      bulk.targets = [];
-    },
-  );
 }
 function showChoices() {
   const search = $('find').value.trim().toLowerCase();
@@ -576,10 +674,10 @@ function showChoices() {
         if (!(label + ' ' + umo).toLowerCase().includes(search)) return '';
         return `<label><input type="checkbox" data-choice="${i}" ${picker.added.has(umo) ? 'checked' : ''}> ${esc(label)}<small>${esc(umo)}</small></label>`;
       })
-      .join('') || '<p>没有匹配的会话，可在群聊推送中手动添加群号或完整会话。</p>';
+      .join('') || '<p>没有匹配的会话，可在推送管理中手动添加群号或完整会话。</p>';
 }
 async function openPicker(ref) {
-  const binding = bindings[ref];
+  const binding = typeof ref === 'object' ? ref : bindings[ref];
   $('apply').textContent = binding.obj === sessions.entry ? '下一步，选择资讯' : '应用所选会话';
   const current = (picker = { binding, added: new Set(binding.obj.targets.map(normalize)) });
   $('find').value = '';
@@ -620,7 +718,7 @@ $('picker').onclose = () => {
   picker = null;
 };
 $('apply').onclick = () => {
-  const { obj, key } = picker.binding;
+  const { obj, key, done } = picker.binding;
   obj[key] = [...picker.added];
   $('picker').close();
   if (obj === sessions.entry) {
@@ -628,7 +726,8 @@ $('apply').onclick = () => {
     if (obj[key].length) sessions.openNew();
     return;
   }
-  if (obj !== bulk) changed();
+  if (done) return done();
+  changed();
   render();
 };
 function item(index) {
@@ -645,57 +744,36 @@ function handleInput({ target: el }) {
     filterList();
     return;
   }
-  const { choose, ref } = el.dataset;
-  if (choose !== undefined) {
-    const obj = allRows()[choose].obj;
-    if (el.checked) chosen.add(obj);
-    else chosen.delete(obj);
+  if (el.dataset.manual !== undefined) {
+    const obj = bindings[el.dataset.manual].obj;
+    if (el.value) manualInputs.set(obj, el.value);
+    else manualInputs.delete(obj);
     return;
   }
+  const { ref } = el.dataset;
   if (ref === undefined) return;
-  const { obj, key, type } = bindings[ref];
-  if (type === 'mode') {
-    const mode = el.value;
-    scheduleModes.set(obj, mode);
-    if (mode === 'daily' || mode === 'cron') {
-      if (!obj.schedule || obj.schedule === 'off' || (mode === 'daily' && !clockTime(obj.schedule)))
-        obj.schedule = '0 9 * * *';
-    } else obj.schedule = mode === 'off' ? 'off' : '';
-    changed();
-    render();
-    return;
-  }
-  if (type === 'clock') {
-    const [hour, minute] = el.value.split(':');
-    obj[key] = el.value ? Number(minute) + ' ' + Number(hour) + ' * * *' : '';
+  const binding = bindings[ref];
+  const { obj, key, type } = binding;
+  if (key === 'schedule' || key === 'hot_push_cron') {
+    if (!schedules.update(el, binding)) return;
+    if (type === 'mode') {
+      changed();
+      render();
+      return;
+    }
   } else if (type === 'list') {
     if (obj === sessions.entry) {
       obj[key] = [...new Set(el.value.split(/[，,\s]+/).filter(Boolean))];
       return;
     }
-    const values = lines(el.value);
-    obj[key] =
-      key === 'targets'
-        ? [
-            ...new Set(
-              values.flatMap((v) =>
-                /^[\d，,\s]+$/.test(v) ? v.split(/[,，\s]+/).filter(Boolean) : [v],
-              ),
-            ),
-          ]
-        : values;
+    obj[key] = lines(el.value);
   } else if (type === 'int') obj[key] = el.value === '' ? null : Number(el.value);
   else if (type === 'bool') obj[key] = el.checked;
   else if (key.endsWith('_api_key') && !el.value && storedSecrets.has(obj)) obj[key] = null;
   else obj[key] = el.value;
-  if (obj !== bulk) changed();
+  changed();
   const article = el.closest('article');
   if (article) {
-    if (key === 'targets') {
-      const count = article.querySelector('.count');
-      count.textContent = obj.targets.length ? obj.targets.length + ' 个会话' : '未设会话';
-      count.classList.toggle('none', !obj.targets.length);
-    }
     if (key === 'schedule')
       article.querySelector('.plan').textContent = dailyPlan(state.sources[article.dataset.index]);
     if (key === 'name') article.querySelector('strong').textContent = obj.name || '新订阅';
@@ -707,14 +785,76 @@ function handleInput({ target: el }) {
   }
 }
 $('workspace').addEventListener('input', handleInput);
+$('workspace').addEventListener('focusout', ({ target }) => {
+  if (target.type === 'password' && target.dataset.ref !== undefined) {
+    const binding = bindings[target.dataset.ref];
+    if (binding?.obj[binding.key] === null) {
+      target.value = '';
+      target.placeholder = '已配置，留空保留原值';
+    }
+  }
+});
+function go(next, focus) {
+  if (tab !== next) sessions.clearPicks();
+  tab = next;
+  query = filter = '';
+  if (focus) expanded.add(focus);
+  render();
+  if (focus) {
+    const list =
+      tab === 'feeds' ? state.feeds : state.sources.map((s) => state.config['src_' + s.key]);
+    const row = $('content').querySelector('[data-index="' + list.indexOf(focus) + '"]');
+    row?.scrollIntoView?.({ block: 'center' });
+    row?.querySelector('button')?.focus({ preventScroll: true });
+  } else $('workspace').scrollIntoView?.({ block: 'start' });
+}
+function addFeed(obj) {
+  state.feeds.unshift(obj);
+  changed();
+  go('feeds', obj);
+  flush();
+}
+function removeFeed(obj) {
+  const index = state.feeds.indexOf(obj);
+  if (index < 0) return;
+  expanded.delete(obj);
+  state.feeds.splice(index, 1);
+  changed();
+  render();
+  flush();
+}
 $('workspace').addEventListener('click', (event) => {
   const b = event.target.closest('button');
   if (!b || busy) return;
   const d = b.dataset;
   if (d.tab) {
-    if (tab !== d.tab) sessions.clearPicks();
-    tab = d.tab;
-    query = filter = '';
+    if (dirty) flush();
+    go(d.tab);
+  } else if (d.preview !== undefined) {
+    const obj = item(d.preview);
+    manager.preview({ obj });
+  } else if (d.addTargets !== undefined) {
+    const obj = bindings[d.addTargets].obj;
+    const ids = (manualInputs.get(obj) || '')
+      .split(/[，,\s]+/)
+      .filter(Boolean)
+      .map(normalize);
+    if (
+      !ids.length ||
+      ids.some((id) => !/^[^:\s]+:(GroupMessage|FriendMessage|OtherMessage):\S+$/.test(id))
+    ) {
+      notice('请填写群号或完整会话。多个 QQ 平台时，请先在系统设置中指定默认平台。', true);
+      return;
+    }
+    obj.targets = [...new Set([...obj.targets.map(normalize), ...ids])];
+    manualInputs.delete(obj);
+    changed();
+    render();
+  } else if (d.drop !== undefined) {
+    const [ref, i] = d.drop.split(',');
+    const obj = bindings[ref].obj;
+    obj.targets.splice(Number(i), 1);
+    changed();
     render();
   } else if (d.expand !== undefined) {
     const obj = item(d.expand);
@@ -726,7 +866,6 @@ $('workspace').addEventListener('click', (event) => {
       .focus({ preventScroll: true });
   } else if (d.pick !== undefined) openPicker(d.pick);
   else if (d.rules !== undefined) openRules(state.feeds[d.rules]);
-  else if (d.bulk) applyBulk(d.bulk === 'add');
   else if (d.clear !== undefined) {
     const { obj, key } = bindings[d.clear];
     storedSecrets.delete(obj);
@@ -739,55 +878,22 @@ $('workspace').addEventListener('click', (event) => {
     delete overrides[Object.keys(overrides)[j]];
     changed();
     render();
-  } else if (b.id === 'add') {
-    const obj = {
-      name: '',
-      url: '',
-      enabled: true,
-      targets: [],
-      keywords: [],
-      exclude: [],
-      filters: {},
-    };
-    state.feeds.unshift(obj);
-    expanded.add(obj);
-    query = filter = '';
-    changed();
-    render();
-    $('content').querySelector('.detail input').focus();
-  } else if (d.remove !== undefined) {
-    const obj = state.feeds[d.remove];
-    chosen.delete(obj);
-    expanded.delete(obj);
-    state.feeds.splice(Number(d.remove), 1);
-    changed();
-    render();
-    notice('已从草稿移除，保存后生效。刷新可撤销所有未保存更改。');
-  } else if (b.id === 'selectAll') {
-    const rows = allRows();
-    chosen = chosen.size === rows.length ? new Set() : new Set(rows.map((r) => r.obj));
-    render();
-  }
+  } else if (b.id === 'add') manager.addRSS();
+  else if (d.remove !== undefined) manager.deleteRSS(state.feeds[d.remove]);
 });
 
-async function sync(save = false) {
-  if (busy || (save && !dirty)) return;
-  if (save) {
-    for (const { s, obj, name } of allRows()) {
-      if (s && ['daily', 'cron'].includes(scheduleModes.get(obj)) && !obj.schedule.trim()) {
-        notice('请为「' + name + '」填写发送时间或计划。', true);
-        return;
-      }
-    }
-  }
-  if (!save && dirty && !$('discard').open) {
+async function sync(discard = false) {
+  if (busy) return;
+  if (!discard && dirty) {
+    clearTimeout(autosaveTimer);
     $('discard').showModal();
     return;
   }
   busy = true;
   $('workspace').inert = true;
   $('reload').disabled = $('save').disabled = true;
-  $('save').textContent = save ? '正在保存…' : '正在加载…';
+  if (discard) clearTimeout(autosaveTimer);
+  saveStatus('正在加载…');
   notice();
   try {
     if (!api) {
@@ -798,52 +904,42 @@ async function sync(save = false) {
       if (!api) throw new Error('请在 AstrBot 侧边栏打开「每日资讯」。');
       if (api.ready) await api.ready();
     }
-    const openIndexes = state ? allRows().map(({ obj }) => expanded.has(obj)) : [];
-    const result = save
-      ? await request('apiPost', {
-          action: 'save',
-          revision: state.revision,
-          config: state.config,
-          feeds: state.feeds,
-        })
-      : await request('apiGet');
-    if (!result?.schema || !Array.isArray(result.feeds))
-      throw new Error('未收到完整配置，请刷新。');
+    if (saving) await saving;
+    const result = await request('apiGet');
+    checkSnapshot(result);
+    expanded.clear();
     state = result;
-    state.config.paused_targets ??= [];
     sessions.reset();
-    expanded = new Set(
-      save
-        ? allRows()
-            .filter((_, i) => openIndexes[i])
-            .map((r) => r.obj)
-        : [],
-    );
-    chosen.clear();
-    bulk.targets = [];
     groupCache = null;
     dirty = false;
+    $('undo').hidden = true;
     render();
     $('workspace').hidden = false;
-    if (save) notice('更改已保存，新的推送计划已生效。');
+    if (tab !== 'targets') readGroups().catch(() => {});
+    manager.overview();
+    saveStatus('自动保存已开启');
   } catch (error) {
     if (!state) $('summary').textContent = '未连接到管理面板';
+    else saveStatus('刷新失败');
     notice(error.message || String(error), true);
   } finally {
     busy = false;
     $('workspace').inert = false;
     $('reload').disabled = false;
-    $('save').disabled = !dirty;
-    $('save').textContent = dirty ? '保存更改 •' : '保存更改';
+    if (dirty) saveStatus('重试保存', true);
+    else if (!state) saveStatus('未连接');
   }
 }
+$('discard').onclose = () => {
+  if (!busy && dirty) autosaveTimer = setTimeout(flush, 650);
+};
 $('cancelReload').onclick = () => $('discard').close();
 $('confirmReload').onclick = () => {
-  sync(false);
+  sync(true);
   $('discard').close();
 };
-$('save').onclick = () => sync(true);
-$('reload').onclick = () => (tab === 'history' ? historyPanel.refresh() : sync(false));
+$('save').onclick = () => flush();
+$('reload').onclick = () => (tab === 'history' ? historyPanel.refresh() : sync());
 window.addEventListener('beforeunload', (event) => {
   if (dirty) {
     event.preventDefault();

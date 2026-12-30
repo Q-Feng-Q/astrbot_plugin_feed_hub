@@ -1,4 +1,4 @@
-"""最近 72 小时的抓取记录。只接收会展示的资讯文字，不保存请求、会话或配置。"""
+"""最近 72 小时的抓取记录。推送明细只存目标标识、状态与必要的补发文字。"""
 
 import asyncio
 import hashlib
@@ -6,8 +6,10 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from .kinds import ai_items
 from .log import logger
@@ -15,7 +17,7 @@ from .sources import render_text
 
 RETENTION = 72 * 3600
 PAGE_SIZE = 15
-ORIGINS = ("scheduled", "push", "command", "tool", "rss")
+ORIGINS = ("scheduled", "push", "command", "tool", "rss", "preview", "test", "retry")
 RESULTS = ("ok", "unchanged", "empty", "error")
 _URL = re.compile(r"(?i)https?://[^\s<>]+")
 _SECRET = re.compile(
@@ -41,6 +43,12 @@ class Fetch:
     status: str = "error"
     note: str = "获取失败，请检查来源或网络。"
     body: str = ""
+    source: str = ""
+    outcomes: list = field(default_factory=list)
+    signature: str = ""
+
+    def delivery(self, target, state, reason="", *, job="", article=""):
+        self.outcomes.append((target, state, reason, job, article))
 
     def builtin(self, source, raw, limit):
         """复用各资讯源的文字版，图片推送也有可搜索的标题。"""
@@ -115,9 +123,34 @@ class History:
                     name TEXT NOT NULL, origin TEXT NOT NULL,
                     status TEXT NOT NULL, note TEXT NOT NULL, digest BLOB NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS deliveries (
+                    uid TEXT PRIMARY KEY, fetch_id INTEGER NOT NULL, stamp INTEGER NOT NULL,
+                    target TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL,
+                    job TEXT NOT NULL, article TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS delivery_fetch ON deliveries(fetch_id);
+                CREATE INDEX IF NOT EXISTS delivery_stamp ON deliveries(stamp, state);
+                CREATE INDEX IF NOT EXISTS delivery_job ON deliveries(job) WHERE job != '';
                 CREATE INDEX IF NOT EXISTS fetch_time ON fetches(stamp);
                 CREATE INDEX IF NOT EXISTS fetch_content ON fetches(digest);
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(fetches)")}
+            if "source" not in columns:
+                db.execute(
+                    "ALTER TABLE fetches ADD COLUMN source TEXT NOT NULL DEFAULT ''"
+                )
+            if "signature" not in columns:
+                db.execute(
+                    "ALTER TABLE fetches ADD COLUMN signature TEXT NOT NULL DEFAULT ''"
+                )
+            expired = db.execute(
+                "SELECT 1 FROM fetches WHERE stamp <= ? LIMIT 1", (cutoff,)
+            ).fetchone()
+            if expired:
+                db.execute(
+                    "DELETE FROM deliveries WHERE fetch_id IN (SELECT id FROM fetches WHERE stamp <= ?)",
+                    (cutoff,),
+                )
             deleted = db.execute("DELETE FROM fetches WHERE stamp <= ?", (cutoff,))
             if deleted.rowcount:
                 db.execute(
@@ -141,8 +174,8 @@ class History:
                     text = text[:_LIMIT] + "\n…（内容过长，已截取）"
                 digest = hashlib.sha256(text.encode()).digest()
                 db.execute("INSERT OR IGNORE INTO content VALUES(?,?)", (digest, text))
-                db.execute(
-                    "INSERT INTO fetches(stamp,name,origin,status,note,digest) VALUES(?,?,?,?,?,?)",
+                cursor = db.execute(
+                    "INSERT INTO fetches(stamp,name,origin,status,note,digest,source,signature) VALUES(?,?,?,?,?,?,?,?)",
                     (
                         stamp,
                         _clean(item.name)[:120] or "未命名来源",
@@ -150,24 +183,142 @@ class History:
                         item.status,
                         _clean(item.note)[:200],
                         digest,
+                        item.source,
+                        item.signature,
                     ),
                 )
+                for target, state, reason, job, article in item.outcomes:
+                    db.execute(
+                        "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?,?)",
+                        (
+                            uuid4().hex,
+                            cursor.lastrowid,
+                            stamp,
+                            target,
+                            state,
+                            _clean(reason)[:160],
+                            job,
+                            _clean(article)[:1200],
+                        ),
+                    )
 
         try:
             await self._access(insert)
         except Exception as exc:  # noqa: BLE001 - 记录存储异常不影响抓取、推送或轮询。
             logger.warning("[feed_hub] 运营记录写入失败 %s", type(exc).__name__)
 
+    async def finish(self, state, reason, *, job="", uid=""):
+        """RSS 任务和手动补发使用稳定标识，避免重新记成一次抓取。"""
+        if not job and not uid:
+            return
+
+        def update(db):
+            selector = "uid=?" if uid else "job=? AND job != ''"
+            db.execute(
+                "UPDATE deliveries SET state=?,reason=?,stamp=? WHERE " + selector,
+                (state, _clean(reason)[:160], int(self._clock()), uid or job),
+            )
+
+        try:
+            await self._access(update)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("[feed_hub] 更新推送结果失败 %s", type(exc).__name__)
+
+    async def sync_jobs(self, removed, restored):
+        """随退订或撤销更新排队状态，保留已送达的结果。"""
+        if not removed and not restored:
+            return
+
+        def update(db):
+            now = int(self._clock())
+            db.executemany(
+                "UPDATE deliveries SET state='skipped', reason='订阅已变更，任务已取消', stamp=? "
+                "WHERE job=? AND state IN ('pending','failed')",
+                [(now, key) for key in removed if key],
+            )
+            db.executemany(
+                "UPDATE deliveries SET state=?,reason='已恢复待发任务', stamp=? "
+                "WHERE job=? AND state='skipped' AND reason='订阅已变更，任务已取消'",
+                [
+                    ("failed" if attempts else "pending", now, key)
+                    for key, attempts in restored.items()
+                    if key
+                ],
+            )
+
+        try:
+            await self._access(update)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("[feed_hub] 更新取消的待发记录失败 %s", type(exc).__name__)
+
+    async def delivery(self, uid):
+        def read(db):
+            row = db.execute(
+                """SELECT d.*, f.name, f.source, f.origin, f.signature, c.body,
+                EXISTS (SELECT 1 FROM deliveries later JOIN fetches n ON later.fetch_id=n.id
+                    WHERE later.target=d.target AND n.source=f.source AND n.id>f.id
+                    AND later.state='sent' AND n.origin IN ('scheduled','push')) newer
+                FROM deliveries d
+                JOIN fetches f ON f.id=d.fetch_id JOIN content c ON c.digest=f.digest
+                WHERE d.uid=? AND d.state='failed'""",
+                (uid,),
+            ).fetchone()
+            return dict(row) if row else None
+
+        if not isinstance(uid, str) or not (row := await self._access(read)):
+            raise ValueError("失败记录已过期或已处理，请刷新记录。")
+        return row
+
+    def _range(self, period):
+        now = datetime.fromtimestamp(self._clock())
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if period == "yesterday":
+            start -= timedelta(days=1)
+        return int(start.timestamp()), int((start + timedelta(days=1)).timestamp())
+
+    async def overview(self):
+        def read(db):
+            bounds = self._range("today")
+            counts = dict(
+                db.execute(
+                    "SELECT state,count(*) FROM deliveries WHERE stamp>=? AND stamp<? GROUP BY state",
+                    bounds,
+                )
+            )
+            errors = db.execute(
+                "SELECT count(*) FROM fetches WHERE stamp>=? AND stamp<? AND status='error'",
+                bounds,
+            ).fetchone()[0]
+            return {
+                "sent": counts.get("sent", 0),
+                "failed": counts.get("failed", 0),
+                "errors": errors,
+            }
+
+        return await self._access(read)
+
     async def query(self, payload):
-        """来源和关键词先筛选，状态统计对应筛选后的全部页。"""
         origin = payload.get("origin", "")
         status = payload.get("status", "")
         name = payload.get("name", "")
         query = payload.get("query", "")
         page = payload.get("page", 1)
+        period = payload.get("period", "recent")
+        delivery = payload.get("delivery", "")
+        target = payload.get("target", "")
+        repeat_of = payload.get("repeat_of", 0)
+        merge = payload.get("merge", False)
         if (
             origin not in ("", *ORIGINS)
             or status not in ("", *RESULTS)
+            or period not in ("recent", "today", "yesterday")
+            or delivery not in ("", "sent", "failed", "skipped", "pending", "issues")
+            or not isinstance(target, str)
+            or len(target) > 1024
+            or (target and payload.get("include_targets") is not True)
+            or type(repeat_of) is not int
+            or not 0 <= repeat_of < 2**63
+            or type(merge) is not bool
             or type(page) is not int
             or page < 1
             or not isinstance(name, str)
@@ -183,49 +334,115 @@ class History:
                 for r in db.execute("SELECT DISTINCT name FROM fetches ORDER BY name")
             ]
             args, filters = [], []
+            if repeat_of:
+                # 展开合并组时只查所点的同日同来源记录，仍可按原分页浏览。
+                filters.append("""(date(f.stamp,'unixepoch','localtime'),f.name,f.source,f.origin,f.status,f.digest,f.note)
+                    = (SELECT date(stamp,'unixepoch','localtime'),name,source,origin,status,digest,note FROM fetches WHERE id=?)
+                    AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.fetch_id=f.id AND d.state IN ('failed','pending'))""")
+                args.append(repeat_of)
+            if target:
+                filters.append(
+                    "EXISTS (SELECT 1 FROM deliveries d WHERE d.fetch_id=f.id AND d.target=?)"
+                )
+                args.append(target)
             if origin:
-                filters.append("f.origin = ?")
+                filters.append("f.origin=?")
                 args.append(origin)
             if name:
-                filters.append("f.name = ?")
+                filters.append("f.name=?")
                 args.append(name)
             if query.strip():
-                # RSS 频繁轮询会重复引用相同正文，每份正文只进行一次关键词匹配。
                 filters.append(
-                    "(instr(lower(f.name), lower(?)) > 0 OR instr(lower(f.note), lower(?)) > 0 "
-                    "OR f.digest IN (SELECT digest FROM content WHERE instr(lower(body), lower(?)) > 0))"
+                    "(instr(lower(f.name),lower(?))>0 OR instr(lower(f.note),lower(?))>0 "
+                    "OR f.digest IN (SELECT digest FROM content WHERE instr(lower(body),lower(?))>0))"
                 )
                 args.extend([query.strip()] * 3)
-            base = " WHERE " + (" AND ".join(filters) or "1")
+            bounds = self._range(period) if period != "recent" else ()
+            if delivery:
+                condition = "EXISTS (SELECT 1 FROM deliveries d WHERE d.fetch_id=f.id AND d.state=?"
+                args.append("failed" if delivery == "issues" else delivery)
+                if target:
+                    condition += " AND d.target=?"
+                    args.append(target)
+                if bounds:
+                    condition += " AND d.stamp>=? AND d.stamp<?"
+                    args.extend(bounds)
+                condition += ")"
+                if delivery == "issues":
+                    condition = "(" + condition + " OR (f.status='error'"
+                    if bounds:
+                        condition += " AND f.stamp>=? AND f.stamp<?"
+                        args.extend(bounds)
+                    condition += "))"
+                filters.append(condition)
+            elif bounds:
+                filters.append("f.stamp>=? AND f.stamp<?")
+                args.extend(bounds)
+            base = " FROM fetches f WHERE " + (" AND ".join(filters) or "1")
             counts = dict.fromkeys(RESULTS, 0)
             counts.update(
                 db.execute(
-                    "SELECT f.status, count(*) FROM fetches f"
-                    + base
-                    + " GROUP BY f.status",
-                    args,
+                    "SELECT f.status,count(*)" + base + " GROUP BY f.status", args
                 )
             )
             total = counts[status] if status else sum(counts.values())
-            pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-            current = min(page, pages)
             if status:
-                base += " AND f.status = ?"
+                base += " AND f.status=?"
                 args.append(status)
-            rows = db.execute(
-                "SELECT f.stamp, f.name, f.origin, f.status, f.note, c.body"
-                " FROM fetches f JOIN content c ON f.digest=c.digest"
-                + base
-                + " ORDER BY f.stamp DESC, f.id DESC LIMIT ? OFFSET ?",
-                [*args, PAGE_SIZE, (current - 1) * PAGE_SIZE],
-            )
+            # 合并同一天相同的数据。存在失败或待发送目标时保留单次入口，以免隐藏待处理任务。
+            if merge and not delivery and not repeat_of:
+                base += """ GROUP BY date(f.stamp,'unixepoch','localtime'), f.name, f.source, f.origin, f.status, f.digest, f.note,
+                       CASE WHEN EXISTS(SELECT 1 FROM deliveries d WHERE d.fetch_id=f.id AND d.state IN ('failed','pending')) THEN f.id ELSE 0 END"""
+                sub = (
+                    "SELECT max(f.id) id, count(*) repeats, min(f.stamp) first_stamp"
+                    + base
+                )
+                groups = db.execute(
+                    "SELECT count(*) FROM (" + sub + ")", args
+                ).fetchone()[0]
+            else:
+                sub = "SELECT f.id,1 repeats,f.stamp first_stamp" + base
+                groups = total
+            pages = max(1, (groups + PAGE_SIZE - 1) // PAGE_SIZE)
+            current = min(page, pages)
+            rows = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT f.id,f.source,f.stamp,f.name,f.origin,f.status,f.note,c.body,s.repeats,s.first_stamp FROM ("
+                    + sub
+                    + ") s JOIN fetches f ON f.id=s.id JOIN content c ON f.digest=c.digest "
+                    "ORDER BY f.stamp DESC, f.id DESC LIMIT ? OFFSET ?",
+                    [*args, PAGE_SIZE, (current - 1) * PAGE_SIZE],
+                )
+            ]
+            for row in rows:
+                row["deliveries"] = (
+                    [
+                        dict(d)
+                        for d in db.execute(
+                            "SELECT uid,target,state,reason,stamp FROM deliveries WHERE fetch_id=? ORDER BY rowid",
+                            (row["id"],),
+                        )
+                    ]
+                    if payload.get("include_targets") is True
+                    else []
+                )
+                for item in row["deliveries"]:
+                    item["local_time"] = datetime.fromtimestamp(
+                        item["stamp"]
+                    ).isoformat(timespec="seconds")
+                row["local_time"] = datetime.fromtimestamp(row["stamp"]).isoformat(
+                    timespec="seconds"
+                )
             return {
-                "rows": [dict(row) for row in rows],
+                "rows": rows,
                 "names": names,
                 "counts": counts,
                 "page": current,
                 "pages": pages,
                 "total": total,
+                "groups": groups,
+                "today": datetime.fromtimestamp(self._clock()).date().isoformat(),
             }
 
         try:

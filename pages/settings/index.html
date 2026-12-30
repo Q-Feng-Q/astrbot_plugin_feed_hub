@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="./style.css" />
     <script defer src="./sessions.js"></script>
     <script defer src="./history.js"></script>
+    <script defer src="./schedule.js"></script>
+    <script defer src="./management.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -30,18 +32,19 @@
           </div>
         </div>
         <div class="actions">
-          <button id="reload">刷新</button>
-          <button class="primary" id="save" hidden disabled>保存更改</button>
+          <button id="save" class="save-state" aria-live="polite" disabled>正在加载…</button>
+          <button id="undo" hidden>撤销</button><button id="reload">刷新</button>
         </div>
       </header>
       <div id="notice" role="status" hidden></div>
       <section id="workspace" hidden>
+        <div id="overview" aria-label="运行概览"></div>
         <nav aria-label="管理栏目">
-          <button data-tab="targets" aria-pressed="true">群聊推送</button>
+          <button data-tab="targets" aria-pressed="true">推送管理</button>
           <button data-tab="sources">资讯源</button>
           <button data-tab="feeds">RSS 订阅</button>
           <button data-tab="history">运营记录</button>
-          <button data-tab="settings">通用设置</button>
+          <button data-tab="settings">系统设置</button>
         </nav>
         <div id="controls"></div>
         <div id="content"></div>
@@ -51,6 +54,24 @@
         </footer>
       </section>
     </main>
+    <dialog id="manager" aria-labelledby="managerTitle">
+      <div class="heading">
+        <h2 id="managerTitle"></h2>
+        <button id="closeManager">关闭</button>
+      </div>
+      <div id="managerBody"></div>
+      <p id="managerHint" role="status" hidden></p>
+      <div class="actions" id="managerActions"></div>
+    </dialog>
+    <dialog id="plans" aria-labelledby="plansTitle">
+      <div class="heading">
+        <h2 id="plansTitle">我的推送方案</h2>
+        <button id="closePlans">关闭</button>
+      </div>
+      <p>方案只保存来源组合。修改或删除方案不会影响已套用的会话。</p>
+      <div id="planList"></div>
+      <button id="newPlan" class="primary">＋ 新建方案</button>
+    </dialog>
     <dialog id="discard">
       <h2>放弃未保存的更改？</h2>
       <p>刷新会重新读取所有栏目的设置。</p>
@@ -94,6 +115,16 @@
         <button id="closeSession">取消</button>
       </div>
       <p id="sessionTarget"></p>
+      <label class="field" id="planNameWrap" hidden
+        >方案名称<input type="text" id="planName" maxlength="40" placeholder="例如 游戏群早报"
+      /></label>
+      <div id="incrementWrap" hidden>
+        <label for="incrementMode">批量操作</label
+        ><select id="incrementMode">
+          <option value="add">添加所选来源</option>
+          <option value="remove">移除所选来源</option>
+        </select>
+      </div>
       <div class="slot">
         <strong id="selectionTotal" aria-live="polite"></strong>
         <div class="actions">
@@ -105,7 +136,8 @@
       <p id="sessionHint">勾选的来源按各自的开关和计划发送。仅手动的来源不会定时发送。</p>
       <div class="slot session-footer">
         <button id="deleteSession" class="danger">移除会话</button>
-        <button id="applySession" class="primary">应用到会话</button>
+        <button id="saveAsPlan">另存为方案</button
+        ><button id="applySession" class="primary">应用到会话</button>
       </div>
     </dialog>
     <dialog id="rules" aria-labelledby="rulesTitle">
@@ -135,7 +167,7 @@
           placeholder="每行一个，留空不屏蔽"
         ></textarea>
       </div>
-      <p>未勾选的项目沿用订阅设置。可切换会话连续编辑，应用后请保存更改。</p>
+      <p>未勾选的项目沿用订阅设置。可切换会话连续编辑，应用后自动保存。</p>
       <button id="applyRules" class="primary">应用过滤设置</button>
     </dialog>
   </body>

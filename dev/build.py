@@ -18,6 +18,8 @@ FILES = (
     "pages/settings/style.css",
     "pages/settings/sessions.js",
     "pages/settings/history.js",
+    "pages/settings/schedule.js",
+    "pages/settings/management.js",
     "pages/settings/app.js",
 )
 

@@ -316,8 +316,7 @@ article {
 .switch input:checked:before {
   transform: translateX(17px);
 }
-.grid,
-.checks {
+.grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
@@ -369,12 +368,6 @@ textarea {
 .danger {
   color: var(--alert);
 }
-.checks {
-  margin: 14px 0;
-  gap: 8px;
-  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-}
-.checks label,
 dialog label {
   overflow-wrap: anywhere;
   cursor: pointer;
@@ -519,19 +512,6 @@ dialog input[type='search'] {
     width: 100%;
     justify-content: flex-end;
   }
-  header:has(#save[hidden]) {
-    gap: 4px;
-    flex-wrap: nowrap;
-  }
-  header:has(#save[hidden]) .actions {
-    width: auto;
-  }
-  header:has(#save[hidden]) .brand svg {
-    flex: none;
-  }
-  header:has(#save[hidden]) #summary {
-    font-size: 12px;
-  }
   header > .actions button {
     padding: 6px 12px;
   }
@@ -543,9 +523,7 @@ dialog input[type='search'] {
     font-size: 13px;
     padding: 9px 0;
   }
-  .checks {
-    grid-template-columns: 1fr 1fr;
-  }
+
   .brand {
     gap: 8px;
   }
@@ -581,9 +559,6 @@ dialog input[type='search'] {
   #notice {
     top: 118px;
   }
-  header:has(#save[hidden]) + #notice {
-    top: 73px;
-  }
 }
 .plan small {
   display: block;
@@ -606,16 +581,9 @@ dialog input[type='search'] {
   margin-top: 10px;
   max-width: 560px;
 }
-.new-session summary,
-#bulkOptions summary {
+.new-session summary {
   cursor: pointer;
   font-weight: 550;
-}
-#bulkOptions p {
-  margin-top: 8px;
-}
-#bulkOptions .actions {
-  flex-wrap: wrap;
 }
 .session-tools,
 .scope,
@@ -661,7 +629,7 @@ dialog input[type='search'] {
   margin-left: auto;
 }
 .session-tools select,
-.session-tools > button,
+.session-tools .actions button,
 .session-tools input {
   padding: 8px 11px;
 }
@@ -721,9 +689,7 @@ dialog input[type='search'] {
   margin: 0;
   cursor: pointer;
 }
-.session-item .identity span:last-child {
-  min-width: 0;
-}
+
 .session-item .identity strong,
 .session-item .identity small {
   text-overflow: ellipsis;
@@ -804,22 +770,10 @@ dialog input[type='search'] {
   font-size: 13px;
   padding: 7px 12px;
 }
-#batchCancel,
-#undoSessions {
+#batchCancel {
   background: none;
   border: 0;
   color: var(--accent);
-}
-#notice:has(#undoSessions) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-#undoSessions {
-  padding: 2px 6px;
-  text-decoration: underline;
-  text-underline-offset: 4px;
 }
 #copyRows {
   display: grid;
@@ -836,7 +790,6 @@ dialog input[type='search'] {
   gap: 10px;
   flex-wrap: wrap;
 }
-.pending-draft button,
 #copyHint {
   margin-top: 12px;
 }
@@ -854,6 +807,7 @@ dialog input[type='search'] {
   gap: 12px;
 }
 #sessionTarget {
+  flex-shrink: 0;
   overflow-wrap: anywhere;
   max-height: 72px;
   overflow: auto;
@@ -943,10 +897,6 @@ dialog input[type='search'] {
   }
 }
 @media (max-width: 670px) {
-  .session-tools {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
   .scope {
     justify-self: start;
   }
@@ -957,10 +907,7 @@ dialog input[type='search'] {
     max-width: none;
     width: 100%;
   }
-  #manualToggle {
-    grid-row: 1;
-    grid-column: 2;
-  }
+
   .session-line {
     grid-template-columns: 19px minmax(0, 1fr) auto;
     gap: 8px 10px;
@@ -1015,7 +962,7 @@ dialog input[type='search'] {
   .scope button {
     padding: 6px;
   }
-  .session-tools > button {
+  .session-tools .actions button {
     padding: 8px;
   }
   .session-item .switch span {
@@ -1106,7 +1053,7 @@ dialog input[type='search'] {
 }
 .log-line {
   display: grid;
-  grid-template-columns: 68px minmax(140px, 18%) minmax(0, 1fr) 66px 20px;
+  grid-template-columns: 68px minmax(140px, 18%) minmax(0, 1fr) auto 20px;
   padding: 14px 18px;
   gap: 16px;
   list-style: none;
@@ -1137,10 +1084,7 @@ summary.log-line:focus-visible {
   font-size: 12px;
   margin-top: 2px;
 }
-.log-line.simple .log-preview {
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
+
 summary.log-line .log-preview {
   white-space: nowrap;
   overflow: hidden;
@@ -1284,5 +1228,673 @@ summary.log-line:hover,
   }
   .log-line {
     gap: 6px;
+  }
+}
+
+/* 管理概览 */
+#workspace,
+article,
+[data-fold] {
+  scroll-margin-top: 105px;
+}
+.save-state:disabled {
+  opacity: 1;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  padding-inline: 2px;
+  font-size: 13px;
+  font-weight: 450;
+}
+#undo,
+.preview-button {
+  color: var(--accent);
+  font-size: 13px;
+  padding: 7px 12px;
+}
+#overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  padding: 6px;
+}
+#overview button {
+  position: relative;
+  border: none;
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  justify-content: center;
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: normal;
+}
+#overview button + button:before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 22%;
+  height: 56%;
+  width: 1px;
+  background: var(--line);
+}
+#overview strong {
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+#overview i {
+  border-radius: 50%;
+  height: 8px;
+  width: 8px;
+  background: currentColor;
+  align-self: center;
+}
+#overview .good,
+.success {
+  color: var(--accent);
+}
+#overview .attention {
+  color: var(--alert);
+}
+#overview #health {
+  align-items: center;
+}
+#notice:not(.error) {
+  font-size: 13px;
+}
+.preview-button {
+  background: var(--paper);
+}
+.session-item button.pin,
+.session-item button.time-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.session-item button.pin {
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--muted);
+  width: 28px;
+  min-height: 32px;
+  flex: none;
+}
+.session-item button.pin[aria-pressed='true'] {
+  color: #cb8416;
+}
+.session-item button.pin:hover {
+  background: var(--wash);
+}
+.time-link {
+  text-align: left;
+  min-width: 0;
+  max-width: 100%;
+}
+.time-link strong {
+  font-weight: 620;
+}
+.time-link:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.session-tools .actions,
+.session-tools .scope {
+  flex: none;
+}
+#incrementWrap,
+.diagnosis,
+#planList button,
+.agenda > div,
+.url-probe,
+.periods {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#incrementWrap label {
+  background: none;
+}
+#planList {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0;
+}
+#planList button,
+.diagnosis {
+  justify-content: space-between;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#planList small {
+  flex: none;
+}
+#newPlan {
+  width: 100%;
+}
+/* 来源配置 */
+.recipients,
+.week-days {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.recipient {
+  border-radius: 8px;
+  padding: 3px 4px 3px 11px;
+  color: var(--accent);
+  background: var(--wash);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  font-size: 13px;
+}
+.recipient button {
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 1px;
+  width: 26px;
+  font-size: 17px;
+  line-height: 1.5;
+  flex: none;
+}
+.recipient button:hover:enabled {
+  color: var(--alert);
+  background: var(--warning);
+}
+.recipients:empty {
+  display: none;
+}
+.destinations summary,
+#managerBody summary,
+.advanced summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 6px 0;
+}
+.destinations details,
+.week-days {
+  margin-top: 4px;
+}
+.advanced {
+  padding-block: 12px;
+}
+.advanced summary {
+  font-size: 15px;
+  color: var(--text);
+  font-weight: 600;
+}
+.week-days label {
+  display: block;
+  cursor: pointer;
+  position: relative;
+}
+.week-days label input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+.week-days span {
+  display: block;
+  color: var(--muted);
+  background: var(--paper);
+  border-radius: 9px;
+  padding: 8px 13px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.week-days input:checked + span {
+  background: var(--wash);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.week-days input:focus-visible + span {
+  outline: 2px solid var(--focus);
+}
+#manager {
+  max-width: min(94vw, 640px);
+  max-height: 88dvh;
+}
+#manager[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+#managerTitle {
+  flex: 1;
+  min-width: 130px;
+  overflow-wrap: anywhere;
+}
+#managerBody {
+  min-height: 44px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 2px;
+  display: block;
+}
+#managerBody :is(.field, .preview, #testRecipient) {
+  margin: 0 0 14px;
+}
+#managerBody .field {
+  background: none;
+  padding: 0;
+}
+#managerBody input,
+#managerBody select {
+  margin: 0;
+  width: 100%;
+}
+#managerActions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+#managerActions:empty,
+#sendTarget:empty,
+#probeResult:empty {
+  display: none;
+}
+#managerHint {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.diagnosis,
+.agenda > div {
+  padding: 11px 0;
+}
+.diagnosis + .diagnosis,
+.agenda > div + div {
+  border-top: 1px solid var(--line);
+}
+.diagnosis button,
+.delivery-item button {
+  font-size: 13px;
+  padding: 7px 10px;
+  flex: none;
+  color: var(--accent);
+}
+.agenda {
+  margin: 10px 0;
+}
+.agenda time {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  width: 55px;
+  flex: none;
+}
+.agenda .past,
+.agenda .past time {
+  color: var(--muted);
+}
+#probeResult {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  padding: 10px 14px;
+  font-weight: 400;
+}
+#probeResult ul {
+  margin: 5px 0 0;
+  padding-left: 18px;
+}
+.preview,
+.confirm-target {
+  background: var(--bg);
+  border-radius: 12px;
+  padding: 15px;
+}
+.preview pre {
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.9;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.preview img {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  height: auto;
+}
+.confirm-target {
+  display: grid;
+  gap: 4px;
+}
+/* 运营记录 */
+.periods {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.periods label {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+.periods label input {
+  width: 16px;
+  height: 16px;
+}
+.periods select {
+  font-size: 13px;
+  padding: 8px 12px;
+}
+.target-filter {
+  margin-bottom: 12px;
+}
+.delivery-list {
+  margin-top: 12px;
+}
+.delivery-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.delivery-item small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.delivery-status {
+  color: var(--muted);
+  font-size: 13px;
+}
+.delivery-status.sent {
+  color: var(--accent);
+}
+.delivery-status.failed {
+  color: var(--alert);
+}
+.log-detail > button {
+  margin-top: 12px;
+  font-size: 13px;
+  padding: 7px 12px;
+}
+.log-detail .slot {
+  margin-bottom: 10px;
+}
+.log-detail .slot p {
+  margin: 0;
+}
+.log-tag {
+  white-space: nowrap;
+}
+
+@media (min-width: 741px) and (max-width: 875px) {
+  .row {
+    gap: 9px;
+    padding-inline: 12px;
+  }
+  .row .details {
+    gap: 8px;
+    grid-template-columns: minmax(160px, 1.4fr) minmax(98px, 1fr) 72px 18px;
+  }
+  .session-tools input {
+    flex-basis: 115px;
+  }
+}
+@media (max-width: 740px) {
+  header {
+    flex-wrap: nowrap;
+    gap: 5px;
+    min-height: 69px;
+  }
+  .brand {
+    min-width: 0;
+  }
+  .brand svg {
+    flex: none;
+  }
+  #summary {
+    font-size: 12px;
+  }
+  header > .actions {
+    width: auto;
+  }
+  .actions .save-state {
+    padding: 2px;
+  }
+  #overview strong {
+    font-size: 16px;
+  }
+  #overview button {
+    font-size: 13px;
+    padding-inline: 5px;
+  }
+  #notice {
+    top: 74px;
+  }
+  #workspace,
+  article,
+  [data-fold] {
+    scroll-margin-top: 85px;
+  }
+  .tools select,
+  .tools input {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+  .row .details {
+    grid-template-columns: minmax(0, auto) auto;
+    justify-content: start;
+  }
+  .preview-button {
+    padding: 6px 9px;
+  }
+  .week-days {
+    gap: 5px;
+  }
+  .week-days span {
+    padding: 7px 9px;
+  }
+  #manager {
+    padding: 15px;
+  }
+}
+@media (max-width: 670px) {
+  .session-tools {
+    display: flex;
+    gap: 8px;
+  }
+  .session-tools .scope {
+    order: 1;
+  }
+  .session-tools .actions {
+    order: 2;
+    margin-left: auto;
+  }
+  .session-tools .actions button {
+    padding: 7px 8px;
+    font-size: 13px;
+  }
+  .session-tools input {
+    order: 3;
+    flex: 1 0 calc(100% - 136px);
+  }
+  .session-tools select {
+    order: 4;
+    max-width: 125px;
+  }
+  .periods {
+    gap: 8px;
+  }
+  .periods label {
+    margin-left: 0;
+  }
+  .periods .scope {
+    margin-right: auto;
+  }
+}
+@media (max-width: 560px) {
+  #overview {
+    padding: 4px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #overview button {
+    padding: 6px 4px;
+  }
+  #overview button:nth-child(3):before {
+    display: none;
+  }
+  .brand svg {
+    width: 32px;
+  }
+  header {
+    position: sticky;
+    min-height: 62px;
+  }
+  #summary {
+    display: none;
+  }
+  header > .actions button {
+    font-size: 12px;
+    padding: 6px 9px;
+  }
+  header > .actions #undo {
+    font-size: 12px;
+    padding: 6px;
+  }
+  .save-state:disabled {
+    font-size: 12px;
+  }
+  #notice {
+    top: 62px;
+    padding: 8px 10px;
+  }
+  .batch-bar .actions {
+    gap: 5px;
+    justify-content: space-between;
+    flex: 1 0 100%;
+  }
+  .batch-bar button {
+    padding-inline: 9px;
+  }
+  .session-footer button,
+  #applySession {
+    font-size: 12px;
+    padding: 7px 9px;
+  }
+  .row .count,
+  .row .plan {
+    font-size: 11px;
+  }
+  .row .identity {
+    gap: 8px;
+  }
+  .row .details {
+    column-gap: 7px;
+  }
+  .week-days {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .week-days span {
+    padding: 7px 2px;
+    font-size: 12px;
+    text-align: center;
+  }
+  .delivery-item {
+    gap: 7px;
+  }
+  #managerActions {
+    gap: 6px;
+  }
+  #managerActions button {
+    padding: 7px 10px;
+  }
+}
+@media (max-width: 390px) {
+  .brand svg {
+    display: none;
+  }
+  h1 {
+    font-size: 18px;
+  }
+  #manager {
+    padding: 12px;
+  }
+  header > .actions button {
+    padding: 5px 7px;
+  }
+  .session-footer {
+    gap: 4px;
+  }
+  .batch-bar button {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+  .batch-bar {
+    padding-inline: 9px;
+  }
+  .row .details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .row .identity {
+    gap: 6px;
+  }
+  .periods .scope button {
+    padding: 6px;
+  }
+  .periods select {
+    padding: 8px 4px;
+  }
+  .week-days span {
+    font-size: 11px;
+  }
+}
+
+.manual-dest {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.manual-dest textarea {
+  flex: 1 1 200px;
+  min-height: 66px;
+}
+.manual-dest button {
+  color: var(--accent);
+  font-size: 13px;
+}
+#notice:not(.error) {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  margin: 0;
+  max-width: min(90%, 540px);
+  width: max-content;
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 15px #002e2418;
+  pointer-events: none;
+}
+@media (max-width: 860px) {
+  #notice:not(.error) {
+    top: auto;
+    bottom: 14px;
   }
 }

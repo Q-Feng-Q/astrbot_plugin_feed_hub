@@ -20,6 +20,7 @@ from astrbot.api.web import json_response, request
 from astrbot.core.star.filter.command import GreedyStr
 
 from .dailyhub import sources, targets
+from .dailyhub.actions import Actions
 from .dailyhub.client import SixtyClient
 from .dailyhub.config import Config
 from .dailyhub.history import History
@@ -39,7 +40,7 @@ from .dailyhub.summarizer import DEFAULT_RSS_URL, AiDaily
     "Q-Feng-Q",
     "60s新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / "
     "即将发售游戏 等多源资讯聚合，支持指令手动获取与按源订阅定时推送。",
-    "v0.8.0",
+    "v0.9.0",
     "https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub",
 )
 class FeedHub(Star):
@@ -101,6 +102,7 @@ class FeedHub(Star):
             history=self.history,
         )
         self.panel = Panel(self)
+        self.actions = Actions(self)
         self.running = False
 
     def _platform(self):
@@ -215,12 +217,13 @@ class FeedHub(Star):
                 return False
         return True
 
-    def apply_settings(self):
+    def apply_settings(self, *, refresh_rss=True):
         self.client.configure(self.cfg)
         self.shortener.configure(self.cfg)
         self.ai.configure(self.cfg)
         self.scheduler.start(initial=False)
-        self.rss.refresh()
+        if refresh_rss:
+            self.rss.refresh()
 
     async def web_panel(self):
         headers = {"Cache-Control": "no-store"}
@@ -245,9 +248,13 @@ class FeedHub(Star):
                 elif body.get("action") in ("sessions", "undo_sessions"):
                     result = await self.panel.edit_sessions(body, user)
                 elif body.get("action") == "save":
-                    result = await self.panel.save(body)
+                    result = await self.panel.save(body, user)
+                elif body.get("action") == "preferences":
+                    result = await self.panel.preferences(body, user)
+                elif body.get("action") == "undo":
+                    result = await self.panel.undo(body, user)
                 else:
-                    raise ValueError("不支持此操作。")
+                    result = await self.actions.dispatch(body, user)
             return json_response({"status": "ok", "data": result}, headers=headers)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             message = (
@@ -293,6 +300,7 @@ class FeedHub(Star):
 
     async def terminate(self):
         self.running = False
+        self.actions.previews.clear()
         routes = getattr(self.context, "registered_web_apis", None)
         if isinstance(routes, list):
             routes[:] = [

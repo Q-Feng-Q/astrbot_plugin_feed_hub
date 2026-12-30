@@ -212,7 +212,7 @@ class HubScheduler:
 
     @asynccontextmanager
     async def _tracked_fetch(self, source, origin):
-        entry = Fetch(source.name, origin)
+        entry = Fetch(source.name, origin, source="src_" + source.key)
         try:
             raw = await self.fetch_raw(source)
             if raw is not None and self._history:
@@ -263,42 +263,65 @@ class HubScheduler:
             if not targets:
                 return 0
             async with self._tracked_fetch(source, origin) as (raw, entry):
+                active = set(targets)
+                for umo in self._subs.targets_of(source.key):
+                    if umo not in active:
+                        entry.delivery(umo, "skipped", "会话已暂停")
                 if raw is None:
                     return 0
                 dedup = self._cfg.bool("enable_dedup")
                 sig = self._signature(source, raw) if dedup else None
+                entry.signature = sig or ""
                 if dedup and not force:
                     previous = await self._dedup_get(source.key)
                     if isinstance(previous, dict):
                         targets = [t for t in targets if previous.get(t) != sig]
                     elif previous == sig:
                         targets = []
+                    remaining = set(targets)
+                    for umo in active - remaining:
+                        entry.delivery(umo, "skipped", "相同内容已发送")
                 if not targets:
                     if entry.status == "ok":
                         entry.status = "unchanged"
                         entry.note = "已推送过相同内容，跳过重复发送。"
                     return 0
                 rendered = await self._renderer.render(source, raw)
-                delivered = await self._send_to(source, targets, rendered)
+                delivered = await self._send_to(source, targets, rendered, entry)
                 if not entry.note:
                     entry.note = f"已推送至 {len(delivered)} / {len(targets)} 个会话。"
                 if delivered and dedup:
-                    current = self._subs.targets_of(source.key)
-
-                    def record(cache):
-                        old = cache.get(source.key)
-                        stamps = old if isinstance(old, dict) else {}
-                        stamps.update(dict.fromkeys(delivered, sig))
-                        cache[source.key] = {
-                            k: v for k, v in stamps.items() if k in current
-                        }
-                        return cache
-
-                    try:
-                        await self._dedup.update(record)
-                    except OSError:
-                        logger.warning("[feed_hub] 已发送，但去重记录未能保存")
+                    await self.remember_delivery(source.key, delivered, sig)
                 return len(delivered)
+
+    def delivery_lock(self, key):
+        """手动补发与定时推送共用同一来源锁。"""
+        return self._locks[key]
+
+    async def already_sent(self, key, umo, signature):
+        if not signature or not self._cfg.bool("enable_dedup"):
+            return False
+        previous = await self._dedup_get(key)
+        return (
+            previous.get(umo) if isinstance(previous, dict) else previous
+        ) == signature
+
+    async def remember_delivery(self, key, delivered, signature):
+        if not signature or not self._cfg.bool("enable_dedup"):
+            return
+        current = self._subs.targets_of(key)
+
+        def record(cache):
+            old = cache.get(key)
+            stamps = old if isinstance(old, dict) else {}
+            stamps.update(dict.fromkeys(delivered, signature))
+            cache[key] = {k: v for k, v in stamps.items() if k in current}
+            return cache
+
+        try:
+            await self._dedup.update(record)
+        except OSError:
+            logger.warning("[feed_hub] 已发送，但去重记录未能保存")
 
     async def push_all(self, force: bool = False) -> dict:
         """手动 ``/推送``：推送所有已启用且未设为 off 的源。返回 {key: 推送会话数}。
@@ -317,7 +340,7 @@ class HubScheduler:
                 result[s.key] = 0
         return result
 
-    async def _send_to(self, source, targets, rendered) -> list:
+    async def _send_to(self, source, targets, rendered, entry) -> list:
         sem = asyncio.Semaphore(5)
         sent = []
 
@@ -329,10 +352,15 @@ class HubScheduler:
                         or not self._is_enabled(source)
                         or umo not in self._subs.delivery_targets(source.key)
                     ):
+                        entry.delivery(umo, "skipped", "发送前已暂停或取消订阅")
                         return
                     if await self._send_rendered(umo, rendered):
                         sent.append(umo)
+                        entry.delivery(umo, "sent")
+                    else:
+                        entry.delivery(umo, "failed", "平台未确认发送成功")
                 except Exception as e:  # noqa: BLE001
+                    entry.delivery(umo, "failed", "平台发送异常")
                     logger.error("[scheduler] 推送到 %s 失败: %s", umo, e)
 
         await asyncio.gather(*[one(u) for u in targets])

@@ -106,6 +106,7 @@ class RssSubscriptions:
         self.platform = platform
         self._task = None
         self._wake = asyncio.Event()
+        self.delivery_lock = asyncio.Lock()
 
     def active(self):
         return self.cfg.bool("push_enabled") and self.cfg.bool("rss_enabled")
@@ -139,6 +140,7 @@ class RssSubscriptions:
 
     async def remove(self, name, umo):
         key = name.strip().casefold()
+        removed = set()
 
         def change(data):
             feed = data.get("feeds", {}).get(key)
@@ -152,6 +154,11 @@ class RssSubscriptions:
             feed.get("filters", {}).pop(umo, None)
             if not feed["targets"]:
                 del data["feeds"][key]
+            removed.update(
+                p["id"]
+                for p in data.get("pending", [])
+                if p.get("id") and (p.get("key"), p["umo"]) == (key, umo)
+            )
             data["pending"] = [
                 p
                 for p in data.get("pending", [])
@@ -159,7 +166,10 @@ class RssSubscriptions:
             ]
             return True
 
-        return await self.store.edit(change)
+        result = await self.store.edit(change)
+        if self.history and removed:
+            await self.history.sync_jobs(removed, {})
+        return result
 
     async def set_filter(self, name, field, values, umo):
         def change(data):
@@ -196,7 +206,7 @@ class RssSubscriptions:
         session = await self.client._get_session()
         async with session.get(
             url,
-            headers={"User-Agent": "AstrBot-feed-hub/0.8"},
+            headers={"User-Agent": "AstrBot-feed-hub/0.9"},
             timeout=self.cfg.int("request_timeout"),
         ) as response:
             response.raise_for_status()
@@ -221,7 +231,10 @@ class RssSubscriptions:
             return
         # 暂停的会话不积压新文章，仍推进共享游标，恢复后不会集中补发。
         paused = self.cfg.paused_targets(self.platform())
+        paused_here = [umo for umo in recipients if umo in paused]
         recipients = [umo for umo in recipients if umo not in paused]
+        outcomes = []
+        filtered = {umo: 0 for umo in recipients}
         seen = feed.get("seen", [])
         initialized = feed.get("initialized", bool(seen))
         pending = data.setdefault("pending", [])
@@ -244,6 +257,17 @@ class RssSubscriptions:
                                 "attempts": 0,
                             }
                         )
+                        outcomes.append(
+                            (
+                                umo,
+                                "pending",
+                                item["title"],
+                                pending[-1]["id"],
+                                item["title"] + "\n" + item.get("summary", ""),
+                            )
+                        )
+                    else:
+                        filtered[umo] += 1
             seen.append(item["id"])
         feed.update(
             title=title,
@@ -253,9 +277,29 @@ class RssSubscriptions:
             failed=False,
         )
 
-        return feed["name"], initialized, fresh[::-1], len(pending) - initial_queue_size
+        if initialized and fresh:
+            outcomes.extend(
+                (umo, "skipped", "会话已暂停", "", "") for umo in paused_here
+            )
+            outcomes.extend(
+                (umo, "skipped", f"过滤规则排除 {n} 篇", "", "")
+                for umo, n in filtered.items()
+                if n
+            )
+        return (
+            feed["name"],
+            initialized,
+            fresh[::-1],
+            len(pending) - initial_queue_size,
+            outcomes,
+        )
 
     async def _deliver(self):
+        # 与管理页单条补发共用锁，防止同一个待发送任务被取出两次。
+        async with self.delivery_lock:
+            await self._deliver_locked()
+
+    async def _deliver_locked(self):
         snapshot = await self.store.read()
         for job in snapshot.get("pending", []):
             if not self.active():
@@ -271,6 +315,7 @@ class RssSubscriptions:
             ):
                 continue
             retry = False
+            attempted = False
             item = job.get("item")
             if (
                 feed
@@ -278,6 +323,7 @@ class RssSubscriptions:
                 and umo in self.recipients(feed)
                 and accepts(item, {**feed, **feed.get("filters", {}).get(umo, {})})
             ):
+                attempted = True
                 message = "\n".join(
                     filter(
                         None,
@@ -310,6 +356,15 @@ class RssSubscriptions:
                         break
 
             await self.store.edit(finish)
+            if self.history and job.get("id"):
+                state = "failed" if retry else "sent" if attempted else "skipped"
+                reason = (
+                    "规则已变更"
+                    if not attempted
+                    else ("发送失败" if retry else "已送达")
+                )
+                title = (item or {}).get("title", "")
+                await self.history.finish(state, reason + " · " + title, job=job["id"])
 
     async def poll_once(self):
         if not self.active():
@@ -357,7 +412,11 @@ class RssSubscriptions:
                         await self.history.write(
                             *(
                                 Fetch(
-                                    data["feeds"][key]["name"], "rss", "error", reason
+                                    data["feeds"][key]["name"],
+                                    "rss",
+                                    "error",
+                                    reason,
+                                    source="rss:" + key,
                                 )
                                 for key in keys
                             )
@@ -381,8 +440,13 @@ class RssSubscriptions:
                                 "订阅已变更，本次结果未入队。",
                             )
                         else:
-                            name, initialized, fresh, queued = result
+                            name, initialized, fresh, queued, outcomes = result
                             entry = Fetch.rss(name, items, initialized, fresh, queued)
+                            for umo, state, reason, job, article in outcomes:
+                                entry.delivery(
+                                    umo, state, reason, job=job, article=article
+                                )
+                        entry.source = "rss:" + key
                         records.append(entry)
                     await self.history.write(*records)
 
