@@ -8,6 +8,7 @@ from datetime import datetime
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
+from .history import Fetch
 from .log import logger
 from .targets import targets
 
@@ -96,8 +97,9 @@ def accepts(item, rules):
 
 
 class RssSubscriptions:
-    def __init__(self, store, client, send_rendered, *, cfg, platform):
+    def __init__(self, store, client, send_rendered, *, cfg, platform, history=None):
         self.store = store
+        self.history = history
         self.client = client
         self.send_rendered = send_rendered
         self.cfg = cfg
@@ -194,7 +196,7 @@ class RssSubscriptions:
         session = await self.client._get_session()
         async with session.get(
             url,
-            headers={"User-Agent": "AstrBot-feed-hub/0.7"},
+            headers={"User-Agent": "AstrBot-feed-hub/0.8"},
             timeout=self.cfg.int("request_timeout"),
         ) as response:
             response.raise_for_status()
@@ -223,9 +225,12 @@ class RssSubscriptions:
         seen = feed.get("seen", [])
         initialized = feed.get("initialized", bool(seen))
         pending = data.setdefault("pending", [])
+        initial_queue_size = len(pending)
+        fresh = []
         for item in reversed(entries):
             if item["id"] in seen:
                 continue
+            fresh.append(item)
             if initialized:
                 for umo in recipients:
                     rules = {**feed, **feed.get("filters", {}).get(umo, {})}
@@ -247,6 +252,8 @@ class RssSubscriptions:
             checked=datetime.now().isoformat(timespec="seconds"),
             failed=False,
         )
+
+        return feed["name"], initialized, fresh[::-1], len(pending) - initial_queue_size
 
     async def _deliver(self):
         snapshot = await self.store.read()
@@ -341,13 +348,43 @@ class RssSubscriptions:
                                 )
 
                     await self.store.edit(failed)
+                    if self.history:
+                        reason = "订阅获取失败，请检查订阅地址或网络。"
+                        if isinstance(exc, TimeoutError):
+                            reason = "订阅请求超时。"
+                        elif isinstance(exc, (ET.ParseError, ValueError)):
+                            reason = "无法解析订阅内容，请检查 RSS 或 Atom 格式。"
+                        await self.history.write(
+                            *(
+                                Fetch(
+                                    data["feeds"][key]["name"], "rss", "error", reason
+                                )
+                                for key in keys
+                            )
+                        )
                     return
 
                 def enqueue(current):
-                    for key in keys:
-                        self._enqueue(current, key, url, title, items)
+                    return [
+                        self._enqueue(current, key, url, title, items) for key in keys
+                    ]
 
-                await self.store.edit(enqueue)
+                results = await self.store.edit(enqueue)
+                if self.history:
+                    records = []
+                    for key, result in zip(keys, results, strict=True):
+                        if result is None:
+                            entry = Fetch(
+                                data["feeds"][key]["name"],
+                                "rss",
+                                "ok",
+                                "订阅已变更，本次结果未入队。",
+                            )
+                        else:
+                            name, initialized, fresh, queued = result
+                            entry = Fetch.rss(name, items, initialized, fresh, queued)
+                        records.append(entry)
+                    await self.history.write(*records)
 
         await asyncio.gather(*(poll(url, keys) for url, keys in by_url.items()))
         await self._deliver()

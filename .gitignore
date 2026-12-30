@@ -28,6 +28,7 @@ Thumbs.db
 
 /资讯订阅参考资料包/
 /rss_subscriptions.json
+/operations.sqlite3*
 .env*
 *.tmp
 .pytest_cache/

@@ -17,6 +17,7 @@ FILES = (
     "pages/settings/index.html",
     "pages/settings/style.css",
     "pages/settings/sessions.js",
+    "pages/settings/history.js",
     "pages/settings/app.js",
 )
 

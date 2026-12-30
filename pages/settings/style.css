@@ -1036,3 +1036,253 @@ dialog input[type='search'] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+#historyForm {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(150px, 210px) 150px;
+  gap: 10px;
+  scroll-margin-top: 140px;
+}
+.log-toolbar,
+#historyCounts,
+.log-line,
+#historyPages {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.log-toolbar {
+  margin: 15px 0;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+#historyCounts {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#historyCounts button,
+#resetHistory,
+.log-tag {
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+#historyCounts button {
+  color: var(--muted);
+  font-weight: 450;
+  border-color: transparent;
+  background: none;
+}
+#historyCounts strong {
+  font-variant-numeric: tabular-nums;
+  margin-left: 3px;
+}
+#historyCounts button[aria-pressed='true'],
+#historyCounts button:hover {
+  color: var(--accent);
+  background: var(--wash);
+}
+#historyCounts [data-result='error'][aria-pressed='true'],
+.log-tag.error {
+  background: var(--warning);
+  color: var(--alert);
+}
+#historyList {
+  padding: 0;
+  min-height: 100px;
+}
+#historyList[aria-busy='true'] {
+  opacity: 0.6;
+}
+#historyList h3 {
+  padding: 10px 18px;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--bg) 70%, var(--paper));
+  color: var(--muted);
+  font-weight: 550;
+}
+#historyList > * + * {
+  border-top: 1px solid var(--line);
+}
+.log-line {
+  display: grid;
+  grid-template-columns: 68px minmax(140px, 18%) minmax(0, 1fr) 66px 20px;
+  padding: 14px 18px;
+  gap: 16px;
+  list-style: none;
+}
+.log-line::-webkit-details-marker {
+  display: none;
+}
+summary.log-line {
+  cursor: pointer;
+}
+summary.log-line:focus-visible {
+  outline-offset: -3px;
+}
+.log-line time {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.log-source strong,
+.log-source small {
+  display: block;
+}
+.log-source strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.log-source small {
+  font-size: 12px;
+  margin-top: 2px;
+}
+.log-line.simple .log-preview {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+summary.log-line .log-preview {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.log-tag {
+  padding: 4px 8px;
+  text-align: center;
+  justify-self: end;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
+.log-tag.ok {
+  color: var(--accent);
+  background: var(--wash);
+}
+.log-expand {
+  font-size: 18px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1;
+}
+.log-entry[open] .log-expand {
+  transform: rotate(180deg);
+}
+.log-entry[open] .log-preview {
+  visibility: hidden;
+}
+summary.log-line:hover,
+.log-entry[open] > summary {
+  background: color-mix(in srgb, var(--wash) 45%, var(--paper));
+}
+.log-detail {
+  padding: 16px 20px 22px 102px;
+  overflow-wrap: anywhere;
+}
+.log-detail p {
+  margin-bottom: 10px;
+}
+.log-text {
+  white-space: pre-wrap;
+  line-height: 1.95;
+  max-height: 54vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.history mark {
+  background: #ffe3a0;
+  color: #4a3203;
+  border-radius: 3px;
+}
+#historyPages {
+  justify-content: center;
+  margin: 16px 0;
+}
+#historyPage {
+  font-variant-numeric: tabular-nums;
+}
+#retryHistory {
+  margin-top: 14px;
+}
+.log-footnote {
+  font-size: 12px;
+}
+@media (max-width: 740px) {
+  #historyForm {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+  #historySearch {
+    grid-column: 1/-1;
+  }
+  #historyCounts {
+    gap: 4px;
+  }
+  #historyCounts button {
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+  #historyCounts strong {
+    margin: 0;
+  }
+  .log-line {
+    grid-template-columns: minmax(0, 1fr) auto auto 14px;
+    gap: 8px;
+    padding: 13px 14px;
+  }
+  .log-source {
+    grid-row: 1;
+    grid-column: 1;
+  }
+  .log-source small {
+    display: inline-block;
+    margin-right: 5px;
+  }
+  .log-line time {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 12px;
+  }
+  .log-tag {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .log-expand {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .log-preview {
+    grid-row: 2;
+    grid-column: 1/-1;
+    font-size: 13px;
+  }
+  .log-detail {
+    padding: 12px 14px 16px;
+  }
+  .log-entry[open] .log-preview {
+    display: none;
+  }
+  #historyList h3 {
+    padding: 10px 14px;
+  }
+  .log-toolbar {
+    gap: 6px;
+    margin: 10px 0;
+  }
+  .log-toolbar .actions {
+    margin-left: auto;
+  }
+}
+@media (max-width: 390px) {
+  nav {
+    gap: 8px;
+  }
+  nav button {
+    font-size: 12px;
+  }
+  #historyCounts button {
+    padding: 5px 4px;
+  }
+  .log-line {
+    gap: 6px;
+  }
+}

@@ -54,7 +54,7 @@ class AiDaily:
     async def fetch_latest(self) -> dict | None:
         """抓取 RSS 最新一篇，返回 {title, link, content, pub_date, date}；失败返回 None。"""
         headers = {
-            "User-Agent": "Mozilla/5.0 (compatible; AstrBot-feed-hub/0.7)",
+            "User-Agent": "Mozilla/5.0 (compatible; AstrBot-feed-hub/0.8)",
             "Accept": "application/rss+xml, application/xml, text/xml, */*",
         }
         try:

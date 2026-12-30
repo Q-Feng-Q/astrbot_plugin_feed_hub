@@ -14,10 +14,12 @@ cron 取值（每源）：
 
 import asyncio
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
 from . import kinds
+from .history import Fetch
 from .log import logger
 
 try:
@@ -43,6 +45,7 @@ class HubScheduler:
         ai_daily,  # AiDaily
         dedup_store,  # JsonStore（push_cache）
         send_rendered: Callable,  # async (umo, rendered_dict) -> bool
+        history=None,
         llm_ask_factory: Callable | None = None,  # () -> (async (prompt)->str) | None
     ):
         self._cfg = cfg
@@ -54,6 +57,7 @@ class HubScheduler:
         self._dedup = dedup_store
         self._send_rendered = send_rendered
         self._llm_ask_factory = llm_ask_factory
+        self._history = history
         self._tasks: dict[str, tuple[str, asyncio.Task]] = {}
         self._locks = {s.key: asyncio.Lock() for s in srcs.SOURCES}
 
@@ -174,7 +178,7 @@ class HubScheduler:
 
     async def _safe_push(self, source) -> None:
         try:
-            n = await self.push_source(source)
+            n = await self.push_source(source, origin="scheduled")
             if n > 0:
                 logger.info(
                     "[scheduler] 源 %s 定时推送成功，覆盖 %d 个会话", source.key, n
@@ -206,7 +210,26 @@ class HubScheduler:
             )
         return await self._client.fetch(source.endpoint)
 
-    async def get_one(self, source) -> list:
+    @asynccontextmanager
+    async def _tracked_fetch(self, source, origin):
+        entry = Fetch(source.name, origin)
+        try:
+            raw = await self.fetch_raw(source)
+            if raw is not None and self._history:
+                entry.builtin(source, raw, self._cfg.int("list_top_n"))
+            yield raw, entry
+        except asyncio.CancelledError:
+            entry.note = "插件停止，任务中断。"
+            raise
+        except Exception:
+            if entry.status != "error":
+                entry.note = "已获取内容，后续处理失败。"
+            raise
+        finally:
+            if self._history:
+                await self._history.write(entry)
+
+    async def get_one(self, source, *, origin="command") -> list:
         """手动获取：拉取 + 渲染，返回 part 列表（不涉及订阅/去重）。"""
         if not self._is_enabled(source):
             return [{"type": "text", "value": f"【{source.name}】已关闭。"}]
@@ -221,17 +244,17 @@ class HubScheduler:
                     "源卡片里填写 RAWG API Key（https://rawg.io/apidocs 免费注册获取）。",
                 }
             ]
-        raw = await self.fetch_raw(source)
-        if raw is None:
-            return [
-                {
-                    "type": "text",
-                    "value": f"{source.emoji} {source.name}\n获取失败，请稍后再试 😢",
-                }
-            ]
-        return await self._renderer.render(source, raw)
+        async with self._tracked_fetch(source, origin) as (raw, _):
+            if raw is None:
+                return [
+                    {
+                        "type": "text",
+                        "value": f"{source.emoji} {source.name}\n获取失败，请稍后再试 😢",
+                    }
+                ]
+            return await self._renderer.render(source, raw)
 
-    async def push_source(self, source, force: bool = False) -> int:
+    async def push_source(self, source, force: bool = False, *, origin="push") -> int:
         """拉取 → 去重 → 渲染 → 推送订阅者。返回成功推送的会话数。"""
         async with self._locks[source.key]:
             if not self._cfg.bool("push_enabled") or not self._is_enabled(source):
@@ -239,38 +262,43 @@ class HubScheduler:
             targets = self._subs.delivery_targets(source.key)
             if not targets:
                 return 0
-            raw = await self.fetch_raw(source)
-            if raw is None:
-                return 0
-            dedup = self._cfg.bool("enable_dedup")
-            sig = self._signature(source, raw) if dedup else None
-            if dedup and not force:
-                previous = await self._dedup_get(source.key)
-                if isinstance(previous, dict):
-                    targets = [t for t in targets if previous.get(t) != sig]
-                elif previous == sig:
+            async with self._tracked_fetch(source, origin) as (raw, entry):
+                if raw is None:
                     return 0
-            if not targets:
-                return 0
-            rendered = await self._renderer.render(source, raw)
-            delivered = await self._send_to(source, targets, rendered)
-            if delivered and dedup:
-                current = self._subs.targets_of(source.key)
+                dedup = self._cfg.bool("enable_dedup")
+                sig = self._signature(source, raw) if dedup else None
+                if dedup and not force:
+                    previous = await self._dedup_get(source.key)
+                    if isinstance(previous, dict):
+                        targets = [t for t in targets if previous.get(t) != sig]
+                    elif previous == sig:
+                        targets = []
+                if not targets:
+                    if entry.status == "ok":
+                        entry.status = "unchanged"
+                        entry.note = "已推送过相同内容，跳过重复发送。"
+                    return 0
+                rendered = await self._renderer.render(source, raw)
+                delivered = await self._send_to(source, targets, rendered)
+                if not entry.note:
+                    entry.note = f"已推送至 {len(delivered)} / {len(targets)} 个会话。"
+                if delivered and dedup:
+                    current = self._subs.targets_of(source.key)
 
-                def record(cache):
-                    old = cache.get(source.key)
-                    stamps = old if isinstance(old, dict) else {}
-                    stamps.update(dict.fromkeys(delivered, sig))
-                    cache[source.key] = {
-                        k: v for k, v in stamps.items() if k in current
-                    }
-                    return cache
+                    def record(cache):
+                        old = cache.get(source.key)
+                        stamps = old if isinstance(old, dict) else {}
+                        stamps.update(dict.fromkeys(delivered, sig))
+                        cache[source.key] = {
+                            k: v for k, v in stamps.items() if k in current
+                        }
+                        return cache
 
-                try:
-                    await self._dedup.update(record)
-                except OSError:
-                    logger.warning("[feed_hub] 已发送，但去重记录未能保存")
-            return len(delivered)
+                    try:
+                        await self._dedup.update(record)
+                    except OSError:
+                        logger.warning("[feed_hub] 已发送，但去重记录未能保存")
+                return len(delivered)
 
     async def push_all(self, force: bool = False) -> dict:
         """手动 ``/推送``：推送所有已启用且未设为 off 的源。返回 {key: 推送会话数}。

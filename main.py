@@ -22,6 +22,7 @@ from astrbot.core.star.filter.command import GreedyStr
 from .dailyhub import sources, targets
 from .dailyhub.client import SixtyClient
 from .dailyhub.config import Config
+from .dailyhub.history import History
 from .dailyhub.panel import Panel
 from .dailyhub.render import Renderer
 from .dailyhub.rss import RssSubscriptions
@@ -38,7 +39,7 @@ from .dailyhub.summarizer import DEFAULT_RSS_URL, AiDaily
     "Q-Feng-Q",
     "60s新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / "
     "即将发售游戏 等多源资讯聚合，支持指令手动获取与按源订阅定时推送。",
-    "v0.7.0",
+    "v0.8.0",
     "https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub",
 )
 class FeedHub(Star):
@@ -53,6 +54,7 @@ class FeedHub(Star):
             data_dir = Path(__file__).parent
         data_dir.mkdir(parents=True, exist_ok=True)
 
+        self.history = History(data_dir / "operations.sqlite3")
         self._dedup_store = JsonStore(str(data_dir / "push_cache.json"))
         self._ai_cache = JsonStore(str(data_dir / "ai_summary_cache.json"))
         self._rss_store = JsonStore(str(data_dir / "rss_subscriptions.json"))
@@ -87,6 +89,7 @@ class FeedHub(Star):
             ai_daily=self.ai,
             dedup_store=self._dedup_store,
             send_rendered=self._send_rendered,
+            history=self.history,
             llm_ask_factory=self._make_llm_ask,
         )
         self.rss = RssSubscriptions(
@@ -95,6 +98,7 @@ class FeedHub(Star):
             self._send_rendered,
             cfg=self.cfg,
             platform=self._platform,
+            history=self.history,
         )
         self.panel = Panel(self)
         self.running = False
@@ -236,6 +240,8 @@ class FeedHub(Star):
                     raise ValueError("缺少配置内容。")
                 if body.get("action") == "groups":
                     result = await targets.groups(self.context)
+                elif body.get("action") == "history":
+                    result = await self.history.query(body)
                 elif body.get("action") in ("sessions", "undo_sessions"):
                     result = await self.panel.edit_sessions(body, user)
                 elif body.get("action") == "save":
@@ -274,6 +280,7 @@ class FeedHub(Star):
         )
         self.running = True
         self._apply_bulk_ops()
+        self.history.start()
         self.scheduler.start()
         await self.rss.start()
         logger.info(
@@ -293,6 +300,7 @@ class FeedHub(Star):
             ]
         await self.scheduler.stop()
         await self.rss.stop()
+        await self.history.stop()
         await self.client.close()
         await self.shortener.close()
         logger.info("[feed_hub] 已停用")
@@ -414,7 +422,9 @@ class FeedHub(Star):
             return
         src = sources.SOURCE_MAP[key]
         # 与指令同款渲染：按该源「输出形式」出图/文/图文
-        for comps in self._split_chains(await self.scheduler.get_one(src)):
+        for comps in self._split_chains(
+            await self.scheduler.get_one(src, origin="tool")
+        ):
             yield event.chain_result(comps)
         event.stop_event()  # 卡片已发，终止事件，避免 AI 再附加一段回复
 

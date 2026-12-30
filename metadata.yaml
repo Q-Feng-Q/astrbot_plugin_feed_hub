@@ -1,7 +1,7 @@
 name: astrbot_plugin_feed_hub
 display_name: 每日资讯
 desc: 多源资讯与 RSS 订阅，支持为每个群聊或私聊单独选择资讯、暂停和恢复推送。
-version: v0.7.0
+version: v0.8.0
 astrbot_version: ">=4.30.4"
 author: Q-Feng-Q
 repo: https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub
@@ -9,4 +9,4 @@ views:
   - name: settings
     target: plugin_page
     title: 每日资讯
-    description: 一键开启群聊推送，批量设置资讯方案和 RSS 订阅
+    description: 管理群聊推送与 RSS 订阅，查看近三天运营记录

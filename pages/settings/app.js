@@ -77,6 +77,10 @@ function changed() {
   summary();
 }
 function summary() {
+  if (tab === 'history') {
+    $('summary').textContent = '运营记录 · 最近 72 小时 · 本地时间';
+    return;
+  }
   if (tab === 'targets' && !dirty) {
     $('summary').textContent = state.config.push_enabled
       ? '首次开启默认全选 · 开关和方案自动保存'
@@ -343,6 +347,7 @@ function settingsPage() {
       .join('') +
     `<details class="box platform-options"><summary>高级设置 · 群号对应的平台</summary>${globalField('group_platform', '仅填写群号时使用。留空自动匹配唯一的 QQ 平台，完整会话无需设置。', true)}</details>`;
 }
+const historyPanel = createHistoryPanel({ $, esc, request });
 const sessions = createSessionPanel({
   $,
   esc,
@@ -405,7 +410,9 @@ function readGroups() {
 }
 function render() {
   bindings = [];
-  $('save').hidden = tab === 'targets' && !dirty;
+  historyPanel.stop();
+  $('save').hidden = ['targets', 'history'].includes(tab) && !dirty;
+  $('reload').textContent = tab === 'history' ? '刷新记录' : '刷新';
   summary();
   $('controls').innerHTML = '';
   document
@@ -413,6 +420,7 @@ function render() {
     .forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === tab));
   if (tab === 'settings') settingsPage();
   else if (tab === 'targets') targetsPage();
+  else if (tab === 'history') historyPanel.render();
   else renderList();
 }
 
@@ -568,7 +576,7 @@ function showChoices() {
         if (!(label + ' ' + umo).toLowerCase().includes(search)) return '';
         return `<label><input type="checkbox" data-choice="${i}" ${picker.added.has(umo) ? 'checked' : ''}> ${esc(label)}<small>${esc(umo)}</small></label>`;
       })
-      .join('') || '<p>没有匹配的会话，可以直接在推送会话中输入群号或 /sid。</p>';
+      .join('') || '<p>没有匹配的会话，可在群聊推送中手动添加群号或完整会话。</p>';
 }
 async function openPicker(ref) {
   const binding = bindings[ref];
@@ -835,7 +843,7 @@ $('confirmReload').onclick = () => {
   $('discard').close();
 };
 $('save').onclick = () => sync(true);
-$('reload').onclick = () => sync(false);
+$('reload').onclick = () => (tab === 'history' ? historyPanel.refresh() : sync(false));
 window.addEventListener('beforeunload', (event) => {
   if (dirty) {
     event.preventDefault();
