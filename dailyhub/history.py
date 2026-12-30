@@ -276,7 +276,7 @@ class History:
             start -= timedelta(days=1)
         return int(start.timestamp()), int((start + timedelta(days=1)).timestamp())
 
-    async def overview(self):
+    async def overview(self, *, by_target=False):
         def read(db):
             bounds = self._range("today")
             counts = dict(
@@ -289,11 +289,20 @@ class History:
                 "SELECT count(*) FROM fetches WHERE stamp>=? AND stamp<? AND status='error'",
                 bounds,
             ).fetchone()[0]
-            return {
+            result = {
                 "sent": counts.get("sent", 0),
                 "failed": counts.get("failed", 0),
                 "errors": errors,
             }
+            if by_target:
+                result["by_target"] = {
+                    target: {"sent": sent, "failed": failed}
+                    for target, sent, failed in db.execute(
+                        "SELECT target,sum(state='sent'),sum(state='failed') FROM deliveries WHERE stamp>=? AND stamp<? GROUP BY target",
+                        bounds,
+                    )
+                }
+            return result
 
         return await self._access(read)
 

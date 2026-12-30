@@ -27,7 +27,7 @@ NEWS = sources.SOURCE_MAP["news60s"]
 OWNER = "operator"
 
 
-class TestManagement(unittest.IsolatedAsyncioTestCase):
+class ManagementCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -101,6 +101,8 @@ class TestManagement(unittest.IsolatedAsyncioTestCase):
             {"revision": view["revision"], "token": view["undo_token"]}, user
         )
 
+
+class TestManagement(ManagementCase):
     async def test_save_undo_does_not_rewind_poll_or_publish_keys(self):
         view = await self.snapshot()
         view["config"]["shortlink_api_key"] = "replacement"

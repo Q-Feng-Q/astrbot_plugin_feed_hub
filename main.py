@@ -23,6 +23,7 @@ from .dailyhub import sources, targets
 from .dailyhub.actions import Actions
 from .dailyhub.client import SixtyClient
 from .dailyhub.config import Config
+from .dailyhub.delivery import SessionDelivery
 from .dailyhub.history import History
 from .dailyhub.panel import Panel
 from .dailyhub.render import Renderer
@@ -39,8 +40,8 @@ from .dailyhub.summarizer import DEFAULT_RSS_URL, AiDaily
     "astrbot_plugin_feed_hub",
     "Q-Feng-Q",
     "60s新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / "
-    "即将发售游戏 等多源资讯聚合，支持指令手动获取与按源订阅定时推送。",
-    "v0.9.0",
+    "即将发售游戏 等多源资讯聚合，支持按会话分组、定时推送和合并早报。",
+    "v1.0.0",
     "https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub",
 )
 class FeedHub(Star):
@@ -101,6 +102,8 @@ class FeedHub(Star):
             platform=self._platform,
             history=self.history,
         )
+        self.delivery = SessionDelivery(self)
+        self.scheduler.delivery = self.rss.delivery = self.delivery
         self.panel = Panel(self)
         self.actions = Actions(self)
         self.running = False
@@ -211,6 +214,7 @@ class FeedHub(Star):
                 not self.running
                 or not self.cfg.bool("push_enabled")
                 or self.subs.is_paused(umo)
+                or self.delivery.quiet(umo)
             ):
                 return False
             if await self.context.send_message(umo, mc) is False:
@@ -247,6 +251,8 @@ class FeedHub(Star):
                     result = await self.history.query(body)
                 elif body.get("action") in ("sessions", "undo_sessions"):
                     result = await self.panel.edit_sessions(body, user)
+                elif body.get("action") in ("export", "inspect_backup", "restore"):
+                    result = await self.panel.archive(body, user)
                 elif body.get("action") == "save":
                     result = await self.panel.save(body, user)
                 elif body.get("action") == "preferences":
@@ -287,8 +293,10 @@ class FeedHub(Star):
         )
         self.running = True
         self._apply_bulk_ops()
+        self.delivery.configure((await self._rss_store.read()).get("ui", {}))
         self.history.start()
         self.scheduler.start()
+        self.delivery.start()
         await self.rss.start()
         logger.info(
             "[feed_hub] 短链服务 enabled=%s（已填地址=%s，已填Key=%s）",
@@ -306,6 +314,7 @@ class FeedHub(Star):
             routes[:] = [
                 r for r in routes if getattr(r[1], "__self__", None) is not self
             ]
+        await self.delivery.stop()
         await self.scheduler.stop()
         await self.rss.stop()
         await self.history.stop()
@@ -456,7 +465,7 @@ class FeedHub(Star):
                 yield event.plain_result(f"✅ 推送完成：{detail}")
             else:
                 yield event.plain_result(
-                    "暂无可推送的更新，请检查会话开关、订阅和推送计划。"
+                    "暂无可推送的更新，请检查会话开关、订阅、免打扰和推送计划。"
                 )
             return
         key = sources.resolve(name)
@@ -469,7 +478,11 @@ class FeedHub(Star):
         if not self._src_cfg(key).get("enabled", True):
             yield event.plain_result(f"【{source.name}】已关闭。")
             return
-        if self.subs.targets_of(key) and not self.subs.delivery_targets(key):
+        recipients = self.subs.delivery_targets(key)
+        if recipients and all(self.delivery.quiet(umo) for umo in recipients):
+            yield event.plain_result(f"【{source.name}】的接收会话均处于免打扰时段。")
+            return
+        if self.subs.targets_of(key) and not recipients:
             yield event.plain_result(f"【{source.name}】的所有订阅会话均已暂停推送。")
             return
         n = await self.scheduler.push_source(source, force=True)
@@ -505,7 +518,7 @@ class FeedHub(Star):
             message = (
                 "已暂停本会话的资讯和 RSS 推送，保留订阅。用 /设置资讯推送 恢复 重新开启。"
                 if paused
-                else "已恢复本会话的推送，按各来源的开关和计划发送。"
+                else "已恢复本会话的推送，按当前会话设置发送。"
             )
             if not paused and not self.cfg.bool("push_enabled"):
                 message += "全局主动推送仍处于关闭状态。"
@@ -530,9 +543,10 @@ class FeedHub(Star):
                     return
                 if key not in keys:
                     keys.append(key)
-        self.subs.set_for_umo(umo, keys)
+        if self.subs.set_for_umo(umo, keys):
+            await self.panel.reconcile_plans(umo)
         names = "、".join(sources.SOURCE_MAP[key].name for key in keys)
-        note = "按各来源的开关和计划发送。"
+        note = "\n".join(self._session_times(umo)) or "按各来源的开关和计划发送。"
         if self.subs.is_paused(umo):
             note = "本会话仍处于暂停状态。用 /设置资讯推送 恢复 重新开启。"
         elif not self.cfg.bool("push_enabled"):
@@ -548,6 +562,8 @@ class FeedHub(Star):
         umo = event.unified_msg_origin
         if not name:
             n = self.subs.add_all(umo)
+            if n:
+                await self.panel.reconcile_plans(umo)
             total = len(sources.all_keys())
             yield event.plain_result(
                 f"✅ 已订阅全部资讯（新增 {n}/{total} 个源），已开启定时计划的来源会按时推送。\n取消：/取消订阅资讯"
@@ -563,7 +579,9 @@ class FeedHub(Star):
             return
         src = sources.SOURCE_MAP[key]
         ok = self.subs.add(umo, key)
-        plan = self._plan(src)
+        if ok:
+            await self.panel.reconcile_plans(umo)
+        plan = self._plan(src, umo)
         yield event.plain_result(
             f"✅ 已订阅【{src.name}】。{plan}\n取消：/取消订阅资讯 {src.aliases[0]}"
             if ok
@@ -577,6 +595,8 @@ class FeedHub(Star):
         umo = event.unified_msg_origin
         if not name:
             n = self.subs.remove_all(umo)
+            if n:
+                await self.panel.reconcile_plans(umo)
             yield event.plain_result(
                 f"✅ 已退订全部资讯（移除 {n} 个源）。"
                 if n
@@ -589,6 +609,8 @@ class FeedHub(Star):
             return
         src = sources.SOURCE_MAP[key]
         ok = self.subs.remove(umo, key)
+        if ok:
+            await self.panel.reconcile_plans(umo)
         yield event.plain_result(
             f"✅ 已取消订阅【{src.name}】。" if ok else f"本会话未订阅【{src.name}】。"
         )
@@ -605,7 +627,7 @@ class FeedHub(Star):
             )
             return
         status = "已暂停" if self.subs.is_paused(umo) else "已开启"
-        lines = [f"本会话推送 {status}"]
+        lines = [f"本会话推送 {status}", *self._session_times(umo)]
         if not self.cfg.bool("push_enabled"):
             lines.append("全局主动推送已暂停")
         if keys:
@@ -621,11 +643,30 @@ class FeedHub(Star):
         lines.append("用 /资讯菜单 查看各源推送时间。")
         yield event.plain_result("\n".join(lines))
 
-    def _plan(self, source):
+    def _session_times(self, umo):
+        rule = self.delivery.rules.get(umo, {})
+        details = []
+        if rule.get("time"):
+            mode = "合并早报" if rule.get("mode") == "digest" else "逐条推送"
+            details.append(f"内置资讯每天 {rule['time']} {mode}（服务器时间）")
+        if quiet := rule.get("quiet"):
+            action = "结束后延发" if quiet["action"] == "delay" else "跳过推送"
+            details.append(f"免打扰 {quiet['start']} – {quiet['end']}，{action}")
+        return details
+
+    def _plan(self, source, umo=None):
         if not self._src_cfg(source.key).get("enabled", True):
             return "来源已关闭"
         if not self.cfg.bool("push_enabled"):
             return "主动推送已暂停"
+        if not self.delivery.eligible(source.key):
+            return "仅手动"
+        if source.key == "game" and not self.cfg.src("game").get("rawg_api_key"):
+            return "缺少密钥"
+        rule = self.delivery.rules.get(umo, {})
+        if rule.get("time"):
+            mode = "早报" if rule.get("mode") == "digest" else "每天"
+            return f"{mode} {rule['time']}"
         cron = self.scheduler._source_cron(source)
         if not cron:
             return "仅手动"
@@ -643,12 +684,12 @@ class FeedHub(Star):
         """列出全部可用源、获取指令与推送计划"""
         umo = event.unified_msg_origin
         my = set(self.subs.list_for_umo(umo))
-        lines = ["📚 每日资讯 · 可用源", ""]
+        lines = ["📚 每日资讯 · 可用源", *self._session_times(umo), ""]
         if self.subs.is_paused(umo):
             lines.append("本会话推送已暂停，保留以下订阅。")
         for s in sources.SOURCES:
             flag = "🔔" if s.key in my else "·"
-            tail = f"（{self._plan(s)}）"
+            tail = f"（{self._plan(s, umo if s.key in my else None)}）"
             lines.append(f"{flag} {s.emoji} {s.name}{tail} → /{s.aliases[0]}")
         lines += [
             "",
@@ -669,6 +710,8 @@ class FeedHub(Star):
         try:
             label = name.strip() or urlparse(url).hostname or ""
             added = await self.rss.add(label, url.strip(), event.unified_msg_origin)
+            if added:
+                await self.panel.reconcile_plans(event.unified_msg_origin)
         except ValueError as exc:
             yield event.plain_result(f"❌ {exc}")
             return
@@ -683,6 +726,10 @@ class FeedHub(Star):
     async def cmd_rss_unsubscribe(self, event: AstrMessageEvent, name: str):
         """取消本会话 RSS 订阅：/取消订阅RSS <名称>"""
         removed = await self.rss.remove(name, event.unified_msg_origin)
+        if removed:
+            await self.panel.reconcile_plans(
+                event.unified_msg_origin, removed_feed=True
+            )
         yield event.plain_result(
             "✅ 已取消 RSS 订阅。" if removed else "没有找到本会话对应的 RSS 订阅。"
         )

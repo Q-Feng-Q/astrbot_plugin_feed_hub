@@ -360,7 +360,11 @@ function settingsPage() {
         'shortlink_timeout',
       ]),
     ) +
-    fold('platform', '群号对应的平台', form(['group_platform']));
+    fold('platform', '群号对应的平台', form(['group_platform'])) +
+    `<section class="box backup-box"><div><h2>配置备份</h2><p>保存来源、订阅、会话分组和推送规则。密钥及运营记录不随备份导出。</p></div>
+    <div class="actions"><button id="exportBackup">导出配置</button><button id="importBackup">恢复配置</button></div></section>`;
+  $('exportBackup').onclick = organizer.exportFile;
+  $('importBackup').onclick = organizer.importFile;
 }
 const historyPanel = createHistoryPanel({
   $,
@@ -382,6 +386,13 @@ const sessions = createSessionPanel({
   notice,
   preferences: () => state.ui,
   timetable: (id) => manager.timetable(id),
+  openSettings: (ids, session) => organizer.settings(ids, session),
+  openGroups: (ids) => organizer.groups(ids),
+  today: (id) => manager.today(id),
+  openToday: (id) => {
+    historyPanel.open({ period: 'today', status: '', target: id, merge: false });
+    go('history');
+  },
 });
 const manager = createManager({
   $,
@@ -398,6 +409,18 @@ const manager = createManager({
   removeFeed,
   historyPanel,
   openGroup: (key) => openedGroups.add(key),
+});
+const organizer = createOrganizer({
+  $,
+  esc,
+  sessions,
+  allRows,
+  quick,
+  openPicker,
+  manager,
+  flush,
+  getState: () => state,
+  post: (payload) => request('apiPost', payload),
 });
 function targetsPage() {
   $('content').innerHTML = sessions.page(bind(sessions.entry, 'targets', 'list'), state.platforms);
@@ -651,6 +674,11 @@ async function quick(change, message, after = sessions.clearPicks) {
       $('sessionHint').className = 'warn';
     }
     if ($('copyPlan').open) $('copyHint').textContent = reason;
+    const hint = dialog?.querySelector('[data-save-hint]');
+    if (hint) {
+      hint.textContent = reason;
+      hint.className = 'warn';
+    }
     sessions.drawList();
     return false;
   } finally {
@@ -684,6 +712,7 @@ async function openPicker(ref) {
   $('picker').showModal();
   const choices = new Map();
   for (const value of current.added) choices.set(value, '');
+  for (const item of sessions.list()) if (!/^\d+$/.test(item.id)) choices.set(item.id, '');
   for (const { obj } of allRows())
     for (const value of obj.targets) choices.set(normalize(value), '');
   for (const id of state.config.paused_targets) choices.set(normalize(id), '');

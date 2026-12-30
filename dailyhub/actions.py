@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urljoin
 
 from . import sources
+from .delivery import slots
 from .history import Fetch
 from .rss import http_url, parse_feed
 from .targets import target
@@ -80,7 +81,7 @@ class Actions:
     async def dispatch(self, payload, user):
         kind = payload.get("action")
         if kind == "overview":
-            return await self.plugin.history.overview()
+            return await self.plugin.history.overview(by_target=True)
         if kind == "timetable":
             return await self.timetable(payload["target"])
         if kind == "probe":
@@ -107,37 +108,48 @@ class Actions:
 
         plugin = self.plugin
         umo = target(value, plugin._platform())
-        now = datetime.now()
+        policy = getattr(plugin, "delivery", None)
+        opts = policy.rules.get(umo, {}) if policy else {}
+        now = policy.now() if policy else datetime.now()
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        tomorrow = midnight + timedelta(days=1)
         enabled = plugin.cfg.bool("push_enabled") and not plugin.subs.is_paused(umo)
         times = {}
         other = []
         for key in plugin.subs.list_for_umo(umo):
             source = sources.SOURCE_MAP[key]
             cron = plugin.scheduler._source_cron(source)
-            if not plugin.cfg.src(key).get("enabled", True) or not cron:
-                other.append(
-                    {
-                        "name": source.name,
-                        "plan": "仅手动"
-                        if not cron and plugin.cfg.src(key).get("enabled", True)
-                        else "来源已关闭",
-                    }
-                )
-                continue
-            try:
-                iterator = croniter(cron, midnight - timedelta(seconds=1))
-                when = iterator.get_next(datetime)
-                if when >= tomorrow:
-                    other.append(
-                        {"name": source.name, "plan": when.strftime("下次 %m-%d %H:%M")}
-                    )
-                while when < tomorrow:
-                    times.setdefault(when.strftime("%H:%M"), []).append(source.name)
-                    when = iterator.get_next(datetime)
-            except (ValueError, OverflowError):
-                other.append({"name": source.name, "plan": "计划无效"})
+            reason = ""
+            if not plugin.cfg.src(key).get("enabled", True):
+                reason = "来源已关闭"
+            elif (policy and not policy.eligible(key)) or (
+                not cron and not opts.get("time")
+            ):
+                reason = "仅手动"
+            elif key == "game" and not plugin.cfg.src(key).get("rawg_api_key"):
+                reason = "缺少密钥"
+            if not reason:
+                try:
+                    clocks = slots(cron, now.date(), opts)
+                    if not clocks:
+                        if opts.get("time") or slots(cron, now.date(), {}):
+                            quiet = opts.get("quiet", {})
+                            if quiet.get("action") == "delay":
+                                reason = f"免打扰，次日 {quiet['end']} 延发"
+                            else:
+                                reason = "免打扰时段，已跳过"
+                        else:
+                            nxt = croniter(
+                                cron, midnight - timedelta(seconds=1)
+                            ).get_next(datetime)
+                            reason = nxt.strftime("下次 %m-%d %H:%M")
+                    for clock in clocks:
+                        times.setdefault(clock, []).append(source.name)
+                except (ValueError, OverflowError):
+                    reason = "计划无效"
+            if reason:
+                other.append({"name": source.name, "plan": reason})
+        if opts.get("mode") == "digest":
+            times = {k: ["合并早报 · " + "、".join(v)] for k, v in times.items()}
         for feed in await plugin.rss.list_for(umo):
             other.append(
                 {
@@ -151,6 +163,7 @@ class Actions:
             "date": now.strftime("%Y-%m-%d"),
             "now": now.strftime("%H:%M"),
             "enabled": enabled,
+            "quiet": opts.get("quiet"),
             "times": [{"clock": k, "names": times[k]} for k in sorted(times)],
             "other": other,
         }
@@ -166,7 +179,8 @@ class Actions:
             if row["origin"] == "test":
                 raise ValueError("测试发送失败，请重新预览并选择测试会话。")
             if not (
-                source.startswith("rss:")
+                source == "digest"
+                or source.startswith("rss:")
                 or (source.startswith("src_") and source[4:] in sources.SOURCE_MAP)
             ):
                 raise ValueError("原来源已不可用。")
@@ -174,6 +188,10 @@ class Actions:
             if not text:
                 raise ValueError("未留存可补发的文字，请重新预览来源。")
             parts = [{"type": "text", "value": f"【{name}】\n{text}"}]
+        elif source == "digest":
+            name = "每日早报"
+            recipient = target(payload["target"], plugin._platform())
+            parts = await plugin.delivery.preview(recipient)
         elif source.startswith("src_") and source[4:] in sources.SOURCE_MAP:
             card = sources.SOURCE_MAP[source[4:]]
             name = card.name
@@ -255,13 +273,17 @@ class Actions:
             raise ValueError("只能选择一个接收会话。")
         umo = target(payload["target"], plugin._platform())
         if item["target"] and item["target"] != umo:
-            raise ValueError("补发时不能更换原接收会话。")
+            raise ValueError("不能更换原接收会话。")
+        if getattr(plugin, "delivery", None) and plugin.delivery.quiet(umo):
+            raise ValueError("该会话目前处于免打扰时段，本次未发送。")
         if not plugin.cfg.bool("push_enabled") or plugin.subs.is_paused(umo):
             raise ValueError("全局或所选会话已暂停，请先恢复推送。")
         # 请求只能引用本管理员刚刚看到的内容。先消耗令牌，防止双击重复发送。
         self.previews.pop(token)
         source = item["source"]
-        if item["uid"]:
+        if item["uid"] and source == "digest":
+            await plugin.delivery.retry_digest(item["uid"], umo, item["parts"])
+        elif item["uid"]:
             key = source[4:]
             is_rss = source.startswith("rss:")
             lock = (

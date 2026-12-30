@@ -159,6 +159,14 @@ function createManager({
     } else if (id === 'todaySent') openHistory('sent');
     else if (id === 'todayFailed') openHistory('issues');
   };
+  function today(id) {
+    if (!totals) return '—';
+    const counts = totals.by_target?.[id];
+    return (
+      `<strong>${esc(counts?.sent || 0)}</strong> 次` +
+      (counts?.failed ? `<small>失败 ${esc(counts.failed)}</small>` : '')
+    );
+  }
   async function overview() {
     const n = ++overviewId;
     try {
@@ -167,17 +175,27 @@ function createManager({
     } catch {
       if (overviewId === n) totals = null;
     }
-    if (overviewId === n) stats();
+    if (overviewId === n) {
+      stats();
+      for (const cell of document.querySelectorAll('[data-today-umo]'))
+        cell.innerHTML = today(cell.dataset.todayUmo);
+    }
   }
   async function timetable(id) {
     const n = show(sessions.caption(id) + ' · 今日计划', '<p>正在读取推送计划…</p>');
     try {
       if (!(await flush())) throw new Error('设置未保存，请先修正配置。');
-      const { date, now, times, other, enabled } = await post({ action: 'timetable', target: id });
+      const { date, now, times, other, enabled, quiet } = await post({
+        action: 'timetable',
+        target: id,
+      });
       if (!current(n)) return;
       body.innerHTML =
         `<p>${esc(date)} · 服务器时间 ${esc(now)} · ${esc(id)}</p>` +
         (enabled ? '' : '<p class="warn">推送已暂停。以下仅展示原计划。</p>') +
+        (quiet
+          ? `<p>免打扰 ${esc(quiet.start)} – ${esc(quiet.end)} · ${quiet.action === 'delay' ? '延后发送' : '跳过推送'}</p>`
+          : '') +
         (times.length
           ? '<div class="agenda">' +
             times
@@ -226,7 +244,9 @@ function createManager({
       if (!(await flush())) throw new Error('配置尚未保存，请修正设置后再预览。');
       if (!current(n)) return;
       if (obj) source = allRows().find((r) => r.obj === obj)?.key;
-      const data = await post(uid ? { action: 'preview', uid } : { action: 'preview', source });
+      const data = await post(
+        uid ? { action: 'preview', uid } : { action: 'preview', source, target },
+      );
       overview();
       if (!current(n)) return;
       title.textContent = data.name + (uid ? ' · 补发文字版' : ' · 预览');
@@ -236,14 +256,19 @@ function createManager({
         '</div><div id="sendTarget"></div>';
       const zone = $('sendTarget');
       if (data.target) {
-        zone.innerHTML = '<p>补发到 ' + esc(sessions.describe(data.target)) + '</p>';
-        status('仅保留原记录中的文字，不含原图或链接。尚未发送。');
+        zone.innerHTML =
+          '<p>' + (uid ? '补发到 ' : '测试会话 · ') + esc(sessions.describe(data.target)) + '</p>';
+        status(
+          uid
+            ? '仅保留原记录中的文字，不含原图或链接。尚未发送。'
+            : '按已保存的内置资讯生成，不含 RSS。预览不会发送消息。',
+        );
       } else status('预览不会发消息。内容在 10 分钟内可向一个会话测试发送一次。');
       if (!getState().config.push_enabled) {
         status('全局主动推送已暂停，仅可预览。');
         return;
       }
-      action(data.target ? '补发到原会话' : '测试推送', () =>
+      action(uid ? '补发到原会话' : '测试推送', () =>
         data.target ? confirm(data.target) : choose(),
       );
       function choose() {
@@ -296,7 +321,7 @@ function createManager({
         status('请核对接收会话。确认后会立即发送上面的内容。', true);
         action('取消', () => modal.close(), '');
         if (!data.target) action('重选会话', choose, '');
-        action(data.target ? '确认补发' : '确认发送', async () => {
+        action(uid ? '确认补发' : '确认发送', async () => {
           actions.replaceChildren();
           status('正在发送，请勿重复操作…');
           try {
@@ -462,5 +487,5 @@ function createManager({
     });
     url.focus();
   }
-  return { stats, overview, preview, timetable, addRSS, deleteRSS };
+  return { stats, overview, today, preview, timetable, addRSS, deleteRSS };
 }

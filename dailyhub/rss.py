@@ -107,6 +107,7 @@ class RssSubscriptions:
         self._task = None
         self._wake = asyncio.Event()
         self.delivery_lock = asyncio.Lock()
+        self.delivery = None
 
     def active(self):
         return self.cfg.bool("push_enabled") and self.cfg.bool("rss_enabled")
@@ -206,7 +207,7 @@ class RssSubscriptions:
         session = await self.client._get_session()
         async with session.get(
             url,
-            headers={"User-Agent": "AstrBot-feed-hub/0.9"},
+            headers={"User-Agent": "AstrBot-feed-hub/1.0"},
             timeout=self.cfg.int("request_timeout"),
         ) as response:
             response.raise_for_status()
@@ -234,6 +235,10 @@ class RssSubscriptions:
         paused_here = [umo for umo in recipients if umo in paused]
         recipients = [umo for umo in recipients if umo not in paused]
         outcomes = []
+        muted = [
+            u for u in recipients if self.delivery and self.delivery.quiet(u) == "skip"
+        ]
+        recipients = [u for u in recipients if u not in muted]
         filtered = {umo: 0 for umo in recipients}
         seen = feed.get("seen", [])
         initialized = feed.get("initialized", bool(seen))
@@ -278,6 +283,7 @@ class RssSubscriptions:
         )
 
         if initialized and fresh:
+            outcomes.extend((u, "skipped", "免打扰时段", "", "") for u in muted)
             outcomes.extend(
                 (umo, "skipped", "会话已暂停", "", "") for umo in paused_here
             )
@@ -312,6 +318,7 @@ class RssSubscriptions:
             if feed and (
                 not feed.get("enabled", True)
                 or umo in self.cfg.paused_targets(self.platform())
+                or (self.delivery and self.delivery.quiet(umo))
             ):
                 continue
             retry = False

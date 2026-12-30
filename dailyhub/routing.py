@@ -23,7 +23,7 @@ def _canonical(value, platform):
         return None
 
 
-def _lists(config, data):
+def source_lists(config, data):
     return {
         **{f"src_{key}": config[f"src_{key}"]["targets"] for key in SOURCE_MAP},
         **{
@@ -46,7 +46,7 @@ def plan(config, data, platform, payload):
     if ("enabled" in payload or mode == "switch") and type(enabled) is not bool:
         raise ValueError("请指定推送开关。")
 
-    lists = _lists(config, data)
+    lists = source_lists(config, data)
     available = set(lists) - {"paused_targets"}
     selected = payload.get("items", [])
     if mode in ("replace", "add", "remove") and (
@@ -107,7 +107,7 @@ def plan(config, data, platform, payload):
 
 def apply(config, data, platform, change):
     """返回待写的配置卡与逆向操作。撤销也经过这里，保留操作后产生的其他 RSS 任务。"""
-    lists = _lists(config, data)
+    lists = source_lists(config, data)
     reverse = Changes()
     patch = {}
     removed = set()

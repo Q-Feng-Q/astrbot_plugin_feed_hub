@@ -4,9 +4,11 @@ import hashlib
 import json
 import re
 import secrets
+from copy import deepcopy
 from pathlib import Path
 
-from . import routing, sources
+from . import backup, profiles, routing, sources
+from .config import SCHEDULE_OFF
 from .rss import http_url, words
 from .targets import platform_id, platforms, targets
 
@@ -52,17 +54,7 @@ def check_field(key, spec, value, old, platform):
         if key in {"api_base_url", "ai_rss_url", "shortlink_api_base"} and value:
             return http_url(value)
         if key in {"schedule", "hot_push_cron"} and value:
-            if key == "schedule" and value.lower() in {
-                "off",
-                "no",
-                "none",
-                "关",
-                "关闭",
-                "禁用",
-                "停",
-                "-",
-                "无",
-            }:
+            if key == "schedule" and value.lower() in SCHEDULE_OFF:
                 return "off"
             from croniter import croniter
 
@@ -94,7 +86,7 @@ def feed_list(data):
     ]
 
 
-def preferences(data):
+def preferences(data, config=None, platform=""):
     raw = data.get("ui", {})
     available = {"src_" + s.key for s in sources.SOURCES} | {
         "rss:" + key for key in data.get("feeds", {})
@@ -104,7 +96,17 @@ def preferences(data):
         items = [key for key in plan["items"] if key in available]
         if items:
             plans.append({"name": plan["name"], "items": items})
-    return {"plans": plans, "pinned": raw.get("pinned", [])}
+    ui = {
+        "plans": plans,
+        "pinned": raw.get("pinned", []),
+        "groups": deepcopy(raw.get("groups", [])),
+        "rules": deepcopy(raw.get("rules", {})),
+    }
+    return (
+        profiles.clean_links(ui, data, config, platform)
+        if config is not None
+        else profiles.compact(ui)
+    )
 
 
 def revision(config, feeds, ui=None):
@@ -166,6 +168,7 @@ def rebuild(data, rows, platform):
     data["feeds"] = fresh
     if "ui" in data:
         data["ui"] = {
+            **ui,
             "plans": [plan for plan in ui["plans"] if plan["items"]],
             "pinned": ui["pinned"],
         }
@@ -233,7 +236,8 @@ class Panel:
     def snapshot(self, data):
         config = settings(SCHEMA, self.plugin.config)
         feeds = feed_list(data)
-        ui = preferences(data)
+        platform = platform_id(self.plugin.context, config["group_platform"])
+        ui = preferences(data, config, platform)
         rev = revision(config, feeds, ui)
         for obj, key in [
             (config, "shortlink_api_key"),
@@ -266,13 +270,38 @@ class Panel:
             },
         }
 
-    async def save(self, payload, user=""):
+    async def archive(self, payload, user):
+        data = await self.plugin.rss.store.read()
+        view = self.snapshot(data)
+        if payload.get("revision") != view["revision"]:
+            raise ValueError("配置已更新，请刷新后重新操作。")
+        if payload["action"] == "export":
+            return backup.export(view)
+        if payload.get("backup") is None:
+            raise ValueError("请选择每日资讯导出的配置备份。")
+        if payload["action"] == "restore" and payload.get("confirm") is not True:
+            raise ValueError("请先检查备份内容并确认恢复。")
+        return await self.save(
+            payload,
+            user,
+            archive=payload["backup"],
+            inspect=payload["action"] == "inspect_backup",
+        )
+
+    async def save(self, payload, user="", *, archive=None, inspect=False):
         plugin = self.plugin
         refresh_rss = False
 
         def build(data, old):
             nonlocal refresh_rss
-            incoming = payload["config"]
+            if archive is not None:
+                incoming, feed_rows, import_ui = backup.unpack(
+                    archive, old, feed_list(data)
+                )
+            else:
+                incoming = payload["config"]
+                feed_rows = payload["feeds"]
+                import_ui = None
             platform = platform_id(plugin.context, incoming["group_platform"])
             new = {}
             for key, spec in SCHEMA.items():
@@ -294,10 +323,16 @@ class Panel:
             before = feed_list(data)
             previous_feeds = data.get("feeds", {})
             previous_queue = data.get("pending", [])
-            previous_ui = preferences(data)
-            renamed = rebuild(data, payload["feeds"], platform)
+            previous_ui = preferences(
+                data, old, platform_id(plugin.context, old["group_platform"])
+            )
+            renamed = rebuild(data, feed_rows, platform)
+            if import_ui is not None:
+                data["ui"] = profiles.checked_ui(import_ui, data, new, platform)
+            if inspect:
+                return backup.describe(new, feed_list(data), data["ui"], before)
             # 只暂存被修改的配置和移出的任务。撤销令牌只发给当前管理端。
-            backup = {
+            original = {
                 k: plugin.config.get(k, old[k])
                 for k in new
                 if new[k] != plugin.config.get(k, old[k])
@@ -311,7 +346,7 @@ class Panel:
             # 文本编辑会自动保存。仅在订阅或轮询条件变化时唤醒 RSS 循环。
             feeds_changed = before != feed_list(data)
             refresh_rss = feeds_changed or any(
-                k in backup
+                k in original
                 for k in (
                     "push_enabled",
                     "rss_enabled",
@@ -322,52 +357,71 @@ class Panel:
             record = {
                 "user": user,
                 "token": secrets.token_urlsafe(18),
-                "config": backup,
+                "config": original,
                 "ui": previous_ui,
                 "refresh_rss": refresh_rss,
             }
             if feeds_changed:
                 record.update(feeds=previous_feeds, renamed=renamed, pending=removed)
-            return {k: new[k] for k in backup}, record
+            return {k: new[k] for k in original}, record
 
+        if inspect:
+            return build(await plugin.rss.store.read(), settings(SCHEMA, plugin.config))
         result = await self._commit(payload, build)
         if result.get("undo_token"):
             plugin.apply_settings(refresh_rss=refresh_rss)
         return result
 
+    async def reconcile_plans(self, umo, *, removed_feed=False):
+        """聊天指令修改名单后，立即解除已不匹配的关联，避免再次订回后意外恢复同步。"""
+        plugin = self.plugin
+        data = await plugin.rss.store.read()
+        ui = data.get("ui", {})
+        if not ui.get("plans") or (
+            not removed_feed and not ui.get("rules", {}).get(umo, {}).get("plan")
+        ):
+            return
+
+        def update(data):
+            config = settings(SCHEMA, plugin.config)
+            data["ui"] = preferences(data, config, plugin._platform())
+            return data["ui"]
+
+        current = await plugin.rss.store.edit(update)
+        if getattr(plugin, "delivery", None):
+            plugin.delivery.configure(current)
+
     async def preferences(self, payload, user):
         def build(data, old):
-            ui = preferences(data)
-            previous = {**ui}
+            platform = platform_id(self.plugin.context, old["group_platform"])
+            ui = preferences(data, old, platform)
+            previous = deepcopy(ui)
+            record = {"user": user, "token": secrets.token_urlsafe(18), "ui": previous}
+            patch = {}
             if "pinned" in payload:
-                platform = platform_id(self.plugin.context, old["group_platform"])
                 ui["pinned"] = targets(words(payload["pinned"]), platform)
+            if "groups" in payload:
+                ui["groups"] = profiles.groups(payload["groups"], platform)
             if "plans" in payload:
-                plans = payload["plans"]
-                if not isinstance(plans, list):
-                    raise ValueError("方案格式有误。")
-                names = set()
-                ui["plans"] = []
-                available = {"src_" + s.key for s in sources.SOURCES} | {
-                    "rss:" + key for key in data.get("feeds", {})
-                }
-                for plan in plans:
-                    name = plan["name"].strip()
-                    items = words(plan["items"])
-                    if not name or len(name) > 40 or name.casefold() in names:
-                        raise ValueError("方案名称不能为空、重复或超过 40 个字符。")
-                    if not items or set(items) - available:
-                        raise ValueError("请选择有效的方案来源。")
-                    names.add(name.casefold())
-                    ui["plans"].append(
-                        {"name": name, "items": list(dict.fromkeys(items))}
+                ui["plans"] = profiles.plans(payload["plans"], data)
+                feeds = deepcopy(data.get("feeds", {}))
+                queue = data.get("pending", [])
+                patch = profiles.sync_plans(
+                    ui, previous, old, data, platform, payload.get("rename")
+                )
+                record["config"] = {k: self.plugin.config.get(k, old[k]) for k in patch}
+                for key in patch:
+                    if key.startswith("src_"):
+                        patch[key] = {**self.plugin.config.get(key, {}), **patch[key]}
+                if feeds != data.get("feeds", {}):
+                    ids = {job.get("id") for job in data.get("pending", [])}
+                    record.update(
+                        feeds=feeds,
+                        renamed={k: k for k in feeds},
+                        pending=[job for job in queue if job.get("id") not in ids],
                     )
-            data["ui"] = ui
-            return {}, {
-                "user": user,
-                "token": secrets.token_urlsafe(18),
-                "ui": previous,
-            }
+            data["ui"] = profiles.compact(ui)
+            return patch, record
 
         return await self._commit(payload, build)
 
@@ -399,6 +453,8 @@ class Panel:
     async def edit_sessions(self, payload, user):
         def build(data, old):
             platform = platform_id(self.plugin.context, old["group_platform"])
+            ui = preferences(data, old, platform)
+            previous = deepcopy(ui)
             undoing = payload["action"] == "undo_sessions"
             if undoing:
                 undo = self._undo
@@ -414,15 +470,23 @@ class Panel:
                 ):
                     raise ValueError("只能撤销最近一次会话修改，请刷新后确认当前设置。")
                 change = undo["change"]
+                ui = undo["previous_ui"]
             else:
-                change = routing.plan(old, data, platform, payload)
+                command = profiles.update_session(ui, payload, platform)
+                if command.get("mode") == "settings":
+                    change = routing.Changes()
+                else:
+                    change = routing.plan(old, data, platform, command)
+            if ui != previous:
+                data["ui"] = ui
             patch, reverse = routing.apply(old, data, platform, change)
             for key in patch:
                 if key.startswith("src_"):
                     patch[key] = {**self.plugin.config.get(key, {}), **patch[key]}
             record = None
-            if not undoing and reverse.lists:
+            if not undoing and (reverse.lists or previous != ui):
                 record = {
+                    "previous_ui": previous,
                     "user": user,
                     "platform": platform,
                     "token": secrets.token_urlsafe(18),
@@ -442,7 +506,11 @@ class Panel:
             nonlocal backup, record
             old = settings(SCHEMA, plugin.config)
             if payload.get("revision") != revision(
-                old, feed_list(data), preferences(data)
+                old,
+                feed_list(data),
+                preferences(
+                    data, old, platform_id(plugin.context, old["group_platform"])
+                ),
             ):
                 raise ValueError("配置已被其他页面或聊天指令修改，请刷新后重试。")
             prior = {job["id"] for job in data.get("pending", []) if job.get("id")}
@@ -459,6 +527,8 @@ class Panel:
                 plugin.config.update(new)
                 plugin.cfg.save()
             result = self.snapshot(data)
+            if "ui" in data:
+                data["ui"] = result["ui"]
             if result["revision"] == payload.get("revision"):
                 record = None
             if record:
@@ -475,6 +545,8 @@ class Panel:
                 plugin.cfg.save()
             raise
         self._undo = record
+        if getattr(plugin, "delivery", None):
+            plugin.delivery.configure(result["ui"])
         if (removed or restored) and getattr(plugin, "history", None):
             await plugin.history.sync_jobs(removed, restored)
         return result

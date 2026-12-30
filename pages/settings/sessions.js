@@ -12,6 +12,10 @@ function createSessionPanel({
   notice,
   preferences,
   timetable,
+  openSettings,
+  openGroups,
+  today,
+  openToday,
 }) {
   const entry = { targets: [] };
   const editor = $('sessionEditor');
@@ -23,6 +27,7 @@ function createSessionPanel({
     search = '',
     scope = 'group',
     status = '',
+    groupFilter = '',
     pageNumber = 0,
     loaded = false,
     failed = 0;
@@ -54,10 +59,26 @@ function createSessionPanel({
     const platform = id.split(':')[0];
     return (names.get(id) ? number(id) + ' · ' : '') + (platform === id ? '平台未指定' : platform);
   }
-  function automaticCount(rows) {
+  function linkedCount(name) {
+    return name
+      ? Object.values(preferences().rules || {}).filter((r) => r.plan === name).length
+      : 0;
+  }
+  function rule(id) {
+    return preferences().rules?.[id] || {};
+  }
+  function assigned(id) {
+    return (preferences().groups || []).filter((g) => g.targets.includes(id)).map((g) => g.name);
+  }
+  function automaticCount(rows, fixed = false) {
     if (!config().push_enabled) return 0;
     return rows.filter(
-      (row) => row.obj.enabled && (row.s ? dailyPlan(row.s) !== '仅手动' : config().rss_enabled),
+      (row) =>
+        row.obj.enabled &&
+        (row.s
+          ? (row.s.key !== 'game' || row.obj.rawg_api_key === null || row.obj.rawg_api_key) &&
+            ((fixed && !row.obj.schedule) || dailyPlan(row.s) !== '仅手动')
+          : config().rss_enabled),
     ).length;
   }
   function indexSessions(rows) {
@@ -69,6 +90,8 @@ function createSessionPanel({
     };
     for (const id of names.keys()) ensure(id);
     for (const id of preferences().pinned) ensure(id);
+    for (const id of Object.keys(preferences().rules || {})) ensure(id);
+    for (const group of preferences().groups || []) for (const id of group.targets) ensure(id);
     for (const { obj } of rows) for (const id of obj.targets) ensure(id).selected.add(obj);
     for (const id of config().paused_targets) ensure(id).paused = true;
     return map;
@@ -87,6 +110,8 @@ function createSessionPanel({
   }
   function currentPlan(session) {
     if (!session.selected.size) return 'all';
+    const linked = rule(session.id).plan;
+    if (linked) return 'sync:' + preferences().plans.findIndex((p) => p.name === linked);
     for (const [key, plan] of [...presets].reverse()) {
       if (
         plan.rows.length === session.selected.size &&
@@ -107,7 +132,15 @@ function createSessionPanel({
       if (key.startsWith('mine:')) mine += option(key, preset.name);
       else result += option(key, preset.name);
     }
-    if (mine) result += '<optgroup label="我的方案">' + mine + '</optgroup>';
+    if (mine) {
+      result += '<optgroup label="我的方案 · 复制一次">' + mine + '</optgroup>';
+      result +=
+        '<optgroup label="我的方案 · 持续同步">' +
+        preferences()
+          .plans.map((p, i) => option('sync:' + i, '同步 · ' + p.name))
+          .join('') +
+        '</optgroup>';
+    }
     result += option('edit', '自选资讯…');
     if (peers.length > 12) return result + option('copy', '复制其他群方案…');
     const choices = peers
@@ -119,12 +152,12 @@ function createSessionPanel({
       ? result + '<optgroup label="复制现有群方案">' + choices + '</optgroup>'
       : result;
   }
-  function planDetail(rows) {
-    const auto = automaticCount(rows);
+  function planDetail(rows, opts) {
+    const auto = automaticCount(rows, !!opts.time);
     const count = rows.length + ' 项';
     if (!config().push_enabled) return count + ' · 全局已暂停';
     if (!auto) return count + ' · 暂无自动推送';
-    if (rows.length === 1) {
+    if (rows.length === 1 && !opts.time) {
       const detail = rows[0].s ? dailyPlan(rows[0].s) : 'RSS 更新时';
       if (detail.startsWith('每天 ') || !rows[0].s) return detail;
     }
@@ -139,6 +172,7 @@ function createSessionPanel({
         <button data-scope="other" aria-pressed="${scope === 'other'}">私聊与其他 <span id="otherTotal"></span></button>
       </div>
       <input id="sessionSearch" type="search" placeholder="搜索名称、号码或平台" aria-label="搜索推送会话" value="${esc(search)}">
+      <select id="groupFilter" aria-label="按分组筛选"></select>
       <select id="sessionStatus" aria-label="推送状态">
         ${[
           ['', '全部状态'],
@@ -152,7 +186,7 @@ function createSessionPanel({
           )
           .join('')}
       </select>
-      <div class="actions"><button id="managePlans">我的方案</button><button id="manualToggle" aria-expanded="${manual}" aria-controls="manualEntry">手动添加</button></div>
+      <div class="actions"><button id="manageGroups">管理分组</button><button id="managePlans">我的方案</button><button id="manualToggle" aria-expanded="${manual}" aria-controls="manualEntry">手动添加</button></div>
     </div>
     <div class="box new-session" id="manualEntry" ${manual ? '' : 'hidden'}>
       <h3>输入群号或完整会话</h3>
@@ -174,15 +208,15 @@ function createSessionPanel({
     <div class="box session-table">
       <div class="session-line session-head">
         <label class="tick"><input id="pickAll" type="checkbox" aria-label="选择全部匹配会话"></label>
-        <span id="sessionCount"></span><span>推送方案</span><span>推送</span>
+        <span id="sessionCount"></span><span>推送方案</span><span>时间</span><span>今日送达</span><span>推送</span><span>操作</span>
       </div>
       <div id="sessionRows"></div>
       <div id="batchBar" class="batch-bar" hidden>
         <strong id="pickedCount"></strong><select id="batchPlan" aria-label="所选会话的推送方案"></select>
         <div class="actions"><button class="primary" id="batchStart"></button>
-        <button id="batchIncrement">增减来源</button><button id="batchStop">暂停</button><button id="batchCancel">取消</button></div>
+        <button id="batchGroup">加入分组</button><button id="batchSettings">推送时间</button><button id="batchIncrement">增减来源</button><button id="batchStop">暂停</button><button id="batchCancel">取消</button></div>
       </div>
-      <div class="session-legend"><span>点会话名查看今日计划，点星标置顶。暂停会保留方案。</span>
+      <div class="session-legend"><span>点时间查看计划，点今日次数查看记录。暂停会保留方案。</span>
       <div class="actions" id="sessionPages" hidden><button id="prevPage">上一页</button><span id="pageLabel"></span><button id="nextPage">下一页</button></div></div>
     </div>`;
   }
@@ -194,6 +228,11 @@ function createSessionPanel({
     const enabled = active(session);
     const sources = selected.size ? rows.filter((row) => selected.has(row.obj)) : rows;
     const name = caption(id);
+    const opts = rule(id),
+      memberships = assigned(id);
+    const time = opts.mode === 'digest' ? '早报 ' + opts.time : opts.time || '跟随来源';
+    const quiet = opts.quiet;
+    const counts = today(id);
     const pinned = preferences().pinned.includes(id);
     const marked = picked.has(id);
     const description = sources.map((r) => r.name).join('、');
@@ -204,13 +243,16 @@ function createSessionPanel({
       <label class="tick"><input type="checkbox" data-pick-row="${pos}" aria-label="选择${check}" ${marked ? 'checked' : ''} ${unresolved ? 'disabled' : ''}></label>
       <div class="identity">
       <button class="pin" data-pin="${pos}" aria-pressed="${pinned}" aria-label="${pinned ? '取消置顶' : '置顶'}${check}" title="${pinned ? '取消置顶' : '置顶会话'}" ${unresolved ? 'disabled' : ''}>${pinned ? '★' : '☆'}</button>
-      <button class="time-link" data-timetable="${pos}" title="查看今日计划" aria-label="${check}的今日计划" ${unresolved ? 'disabled' : ''}><strong>${esc(name)}</strong><small title="${esc(id)}">${esc(label(id))}${recent ? ' · 最近会话' : ''}</small></button>
+      <button class="time-link" data-timetable="${pos}" title="查看今日计划" aria-label="${check}的今日计划" ${unresolved ? 'disabled' : ''}><strong>${esc(name)}</strong><small title="${esc(id)}">${esc(label(id))}${recent ? ' · 最近会话' : ''}</small>${memberships.length ? `<small class="member-line" title="${esc(memberships.join('、'))}">${esc(memberships[0])}${memberships.length > 1 ? ' +' + (memberships.length - 1) : ''}</small>` : ''}</button>
       </div>
       <div class="session-plan">
         <select aria-label="${check}的推送方案" data-plan="${pos}" title="${esc(description)}" ${unresolved ? 'disabled' : ''}>${planOptions(session)}</select>
-        <button data-edit-session="${pos}" title="${esc(description)}" aria-label="查看或修改${check}的资讯" ${unresolved ? 'disabled' : ''}>${unresolved ? '请在系统设置指定平台' : esc(planDetail(sources))}</button>
+        <button data-edit-session="${pos}" title="${esc(description)}" aria-label="查看或修改${check}的资讯" ${unresolved ? 'disabled' : ''}>${unresolved ? '请在系统设置指定平台' : esc(planDetail(sources, opts))}</button>
       </div>
+      <button class="row-clock" data-timetable="${pos}" aria-label="${check}的推送时间" ${unresolved ? 'disabled' : ''}><span>${esc(time)}</span>${quiet ? `<small title="${esc(quiet.start + ' – ' + quiet.end)}">免打扰 · ${quiet.action === 'delay' ? '延后' : '跳过'}</small>` : ''}</button>
+      <button class="today-count" data-today="${pos}" data-today-umo="${esc(id)}" aria-label="${check}的今日运营记录" ${unresolved ? 'disabled' : ''}>${counts}</button>
       <label class="switch"><input type="checkbox" role="switch" aria-label="${check}的推送" data-switch="${pos}" ${enabled ? 'checked' : ''} ${unresolved ? 'disabled' : ''}><span>${enabled ? '已开' : session.paused ? '暂停' : '未开'}</span></label>
+      <button class="edit-target" data-settings="${pos}" aria-label="设置${check}" ${unresolved ? 'disabled' : ''}>设置</button>
     </div>`;
   }
   function drawList() {
@@ -229,8 +271,24 @@ function createSessionPanel({
     $('groupTotal').textContent = groups.length;
     $('otherTotal').textContent = all.length - groups.length;
     const pool = scope === 'group' ? groups : all.filter(({ id }) => kind(id) !== '群聊');
+    const memberships = preferences().groups || [];
+    const chosen = memberships.find((g) => g.name === groupFilter);
+    if (groupFilter && !chosen) groupFilter = '';
+    const grouped = new Set(memberships.flatMap((g) => g.targets));
+    const members = new Set(chosen?.targets || []);
+    $('groupFilter').innerHTML =
+      '<option value="">全部分组</option><option value="*">未分组</option>' +
+      memberships
+        .map((g, i) => `<option value="g${i}">${esc(g.name)} (${g.targets.length})</option>`)
+        .join('');
+    $('groupFilter').value = chosen
+      ? 'g' + memberships.indexOf(chosen)
+      : groupFilter === null
+        ? '*'
+        : '';
     const needle = search.trim().toLowerCase();
     visible = pool.filter((s) => {
+      if (chosen ? !members.has(s.id) : groupFilter === null && grouped.has(s.id)) return false;
       if (
         (status === 'on' && !active(s)) ||
         (status === 'off' && active(s)) ||
@@ -266,7 +324,7 @@ function createSessionPanel({
         .slice(start, start + pageSize)
         .map((s, i) => rowHTML(s, rows, start + i))
         .join('') ||
-      `<div class="session-empty">${needle || status ? '没有匹配的会话，请调整搜索或筛选条件。' : !loaded ? '正在加载…' : '还没有可显示的' + (scope === 'group' ? '群聊' : '私聊或其他会话') + '，可通过「手动添加」录入。'}</div>`;
+      `<div class="session-empty">${needle || status || groupFilter !== '' ? '没有匹配的会话，请调整搜索或筛选条件。' : !loaded ? '正在加载…' : '还没有可显示的' + (scope === 'group' ? '群聊' : '私聊或其他会话') + '，可通过「手动添加」录入。'}</div>`;
     drawBatch();
   }
   function setDirectory(result) {
@@ -361,7 +419,7 @@ function createSessionPanel({
       (skipped ? '（已跳过 ' + skipped + ' 个已有会话）' : '');
     if (profile) {
       $('sessionTitle').textContent = plan ? '编辑推送方案' : '新建推送方案';
-      $('sessionTarget').textContent = '保存后可在任一会话或批量操作中套用。';
+      $('sessionTarget').textContent = '可在单个会话或批量操作中选择复制或持续同步。';
       $('applySession').textContent = '保存方案';
     } else if (incremental) {
       $('sessionTitle').textContent = '批量增减来源';
@@ -447,7 +505,10 @@ function createSessionPanel({
     $('allSessionSources').disabled = selected.size === rows.length;
     $('clearSessionSources').disabled = !selected.size;
     if (draft.context === 'profile') {
-      $('sessionHint').textContent = '选择至少一项，方案名称不能重复。已套用的会话保持原设置。';
+      const count = linkedCount(preferences().plans[draft.planIndex]?.name);
+      $('sessionHint').textContent = count
+        ? '修改会同步至 ' + count + ' 个关联会话，已复制的方案不变。'
+        : '至少选择一项，方案名称不能重复。';
       $('applySession').disabled = !selected.size || !$('planName').value.trim();
       return;
     }
@@ -458,6 +519,8 @@ function createSessionPanel({
       $('sessionHint').textContent = add
         ? '保留原订阅。新会话会开启，已暂停的会话仍暂停。'
         : '只移除勾选项。移除最后一项会停止该会话的推送。';
+      if (draft.ids.some((id) => rule(id).plan))
+        $('sessionHint').textContent += '手动增减来源会解除方案同步。';
       return;
     }
     $('sessionHint').textContent = !selected.size
@@ -471,6 +534,8 @@ function createSessionPanel({
             : auto === selected.size
               ? '所选来源均已安排自动推送。'
               : '其中 ' + auto + ' 项可自动推送。仅手动或已关闭的来源可在对应栏目调整。';
+    if (draft.ids.some((id) => rule(id).plan))
+      $('sessionHint').textContent += '手动选择后将解除方案同步。';
   }
   $('planName').oninput = showCount;
   $('incrementMode').onchange = showCount;
@@ -480,7 +545,7 @@ function createSessionPanel({
       preferences()
         .plans.map(
           ({ name, items }, i) =>
-            `<button data-my-plan="${i}"><strong>${esc(name)}</strong><small>${items.length} 项 · 编辑</small></button>`,
+            `<button data-my-plan="${i}"><strong>${esc(name)}</strong><small>${items.length} 项 · ${linkedCount(name)} 个同步 · 编辑</small></button>`,
         )
         .join('') || '<p>还没有自建方案。可新建或从自选资讯中另存。</p>';
     $('plans').showModal();
@@ -522,11 +587,23 @@ function createSessionPanel({
     if (context === 'profile') {
       const plans = [...preferences().plans],
         i = draft.planIndex;
+      const previous = plans[i]?.name;
       if (remove) plans.splice(i, 1);
       else plans[i < 0 ? plans.length : i] = { name: $('planName').value.trim(), items };
       return quick(
-        { action: 'preferences', plans },
-        remove ? '方案已删除，现有推送不变。' : '方案已保存，可在推送方案中选择。',
+        {
+          action: 'preferences',
+          plans,
+          rename:
+            !remove && previous && previous !== plans[i].name
+              ? { from: previous, to: plans[i].name }
+              : undefined,
+        },
+        remove
+          ? '方案已删除，现有推送不变。'
+          : linkedCount(previous)
+            ? '方案已保存，关联会话已同步。'
+            : '方案已保存，可在推送方案中选择。',
         () => {
           editor.close();
           if ($('plans').open) $('plans').close();
@@ -558,7 +635,7 @@ function createSessionPanel({
         entry.targets = [];
         manual = false;
         scope = kind(ids[0]) === '群聊' ? 'group' : 'other';
-        search = status = '';
+        search = status = groupFilter = '';
         pageNumber = 0;
       }
       saved();
@@ -570,7 +647,10 @@ function createSessionPanel({
       if (draft.confirmDelete) return apply(true);
       draft.confirmDelete = true;
       $('deleteSession').textContent = '确认删除方案';
-      $('sessionHint').textContent = '删除方案后，已套用的会话仍保留现有订阅。';
+      $('sessionHint').textContent =
+        '删除后将解除 ' +
+        linkedCount(preferences().plans[draft.planIndex]?.name) +
+        ' 个会话的同步，保留各自的订阅。';
       return;
     }
     if (!draft.existing) return;
@@ -578,18 +658,21 @@ function createSessionPanel({
     draft.confirmDelete = true;
     $('deleteSession').textContent = '确认移除会话';
     $('sessionHint').textContent =
-      '移除后将清空该会话的订阅、专属过滤词和待补发记录。机器人所在的群仍会显示在列表中。';
+      '移除后将清空该会话的订阅、分组、时间设置、置顶、专属过滤词和待补发记录。机器人所在的群仍会显示。';
   };
 
   function changePlan(ids, key, batch) {
+    const linked = key.startsWith('sync:');
+    if (linked) key = 'mine:' + key.slice(5);
     const peer = key.startsWith('peer:') ? index.get(key.slice(5)) : null;
     const rows = peer ? allRows().filter((r) => peer.selected.has(r.obj)) : presets.get(key).rows;
     const payload = { mode: 'replace', targets: ids, items: rows.map((r) => r.key) };
+    if (linked) payload.options = { plan: presets.get(key).name };
     if (batch) payload.enabled = true;
     const message =
       (peer
         ? '已复制「' + caption(peer.id) + '」的方案'
-        : '已保存「' + presets.get(key).name + '」') +
+        : (linked ? '已同步「' : '已保存「') + presets.get(key).name + '」') +
       (batch
         ? '，已开启 ' + ids.length + ' 个会话。'
         : active(index.get(ids[0]))
@@ -651,7 +734,14 @@ function createSessionPanel({
   });
   $('content').addEventListener('change', ({ target }) => {
     const { pickRow, plan, switch: toggle } = target.dataset;
-    if (target.id === 'sessionStatus') {
+    if (target.id === 'groupFilter') {
+      groupFilter = target.value.startsWith('g')
+        ? preferences().groups[+target.value.slice(1)].name
+        : target.value === '*'
+          ? null
+          : '';
+      filterChanged();
+    } else if (target.id === 'sessionStatus') {
       status = target.value;
       filterChanged();
     } else if (target.id === 'pickAll') {
@@ -682,6 +772,12 @@ function createSessionPanel({
     if (!button) return;
     const data = button.dataset;
     if (button.id === 'managePlans') openPlans();
+    else if (button.id === 'manageGroups') openGroups([]);
+    else if (button.id === 'batchGroup') openGroups([...picked]);
+    else if (button.id === 'batchSettings') openSettings([...picked]);
+    else if (data.settings !== undefined)
+      openSettings([visible[data.settings].id], visible[data.settings]);
+    else if (data.today !== undefined) openToday(visible[data.today].id);
     else if (button.id === 'batchIncrement') showEditor([...picked], null, 'increment');
     else if (data.timetable !== undefined) timetable(visible[data.timetable].id);
     else if (data.pin !== undefined) {
@@ -741,7 +837,15 @@ function createSessionPanel({
         group: kind(s.id) === '群聊',
       }));
     },
+    getPlans() {
+      return [...buildPresets(allRows())].map(([key, p]) => ({
+        key,
+        name: p.name,
+        items: p.rows.map((r) => r.key),
+      }));
+    },
     showActive() {
+      groupFilter = '';
       clearPicks();
       scope = 'group';
       status = 'on';
@@ -750,7 +854,7 @@ function createSessionPanel({
     },
     reset() {
       entry.targets = [];
-      search = status = adapter = '';
+      search = status = adapter = groupFilter = '';
       pageNumber = 0;
       loaded = manual = false;
       failed = 0;

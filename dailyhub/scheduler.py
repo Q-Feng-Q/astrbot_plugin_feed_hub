@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any
 
 from . import kinds
+from .config import SCHEDULE_OFF
 from .history import Fetch
 from .log import logger
 
@@ -29,7 +30,6 @@ try:
 except ImportError:
     HAS_CRONITER = False
 
-_OFF_VALUES = {"off", "none", "no", "关", "关闭", "禁用", "停", "-", "无"}
 _RECHECK_SEC = 1800  # 长等待时分段睡眠，便于热更配置
 
 
@@ -58,6 +58,7 @@ class HubScheduler:
         self._send_rendered = send_rendered
         self._llm_ask_factory = llm_ask_factory
         self._history = history
+        self.delivery = None
         self._tasks: dict[str, tuple[str, asyncio.Task]] = {}
         self._locks = {s.key: asyncio.Lock() for s in srcs.SOURCES}
 
@@ -111,7 +112,7 @@ class HubScheduler:
     def _source_cron(self, source) -> str | None:
         """返回该源的 cron；None 表示不定时推送（off / 留空且类别默认也空）。"""
         ov = str(self._src_cfg(source.key).get("schedule", "") or "").strip()
-        if ov.lower() in _OFF_VALUES:
+        if ov.lower() in SCHEDULE_OFF:
             return None
         if ov:
             return ov
@@ -254,18 +255,27 @@ class HubScheduler:
                 ]
             return await self._renderer.render(source, raw)
 
-    async def push_source(self, source, force: bool = False, *, origin="push") -> int:
+    async def push_source(
+        self, source, force: bool = False, *, origin="push", only=None, override_at=None
+    ) -> int:
         """拉取 → 去重 → 渲染 → 推送订阅者。返回成功推送的会话数。"""
         async with self._locks[source.key]:
             if not self._cfg.bool("push_enabled") or not self._is_enabled(source):
                 return 0
-            targets = self._subs.delivery_targets(source.key)
+
+            def allowed(umo):
+                return (only is None or umo in only) and (
+                    not self.delivery
+                    or self.delivery.allows(source.key, umo, origin, override_at)
+                )
+
+            targets = [u for u in self._subs.delivery_targets(source.key) if allowed(u)]
             if not targets:
                 return 0
             async with self._tracked_fetch(source, origin) as (raw, entry):
                 active = set(targets)
                 for umo in self._subs.targets_of(source.key):
-                    if umo not in active:
+                    if umo not in active and allowed(umo):
                         entry.delivery(umo, "skipped", "会话已暂停")
                 if raw is None:
                     return 0
@@ -287,7 +297,9 @@ class HubScheduler:
                         entry.note = "已推送过相同内容，跳过重复发送。"
                     return 0
                 rendered = await self._renderer.render(source, raw)
-                delivered = await self._send_to(source, targets, rendered, entry)
+                delivered = await self._send_to(
+                    source, targets, rendered, entry, allowed
+                )
                 if not entry.note:
                     entry.note = f"已推送至 {len(delivered)} / {len(targets)} 个会话。"
                 if delivered and dedup:
@@ -340,7 +352,7 @@ class HubScheduler:
                 result[s.key] = 0
         return result
 
-    async def _send_to(self, source, targets, rendered, entry) -> list:
+    async def _send_to(self, source, targets, rendered, entry, allowed) -> list:
         sem = asyncio.Semaphore(5)
         sent = []
 
@@ -350,6 +362,7 @@ class HubScheduler:
                     if (
                         not self._cfg.bool("push_enabled")
                         or not self._is_enabled(source)
+                        or not allowed(umo)
                         or umo not in self._subs.delivery_targets(source.key)
                     ):
                         entry.delivery(umo, "skipped", "发送前已暂停或取消订阅")

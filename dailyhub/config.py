@@ -17,6 +17,9 @@ from typing import Any
 
 from .targets import targets
 
+# 明确关闭单个来源的定时。留空表示继承默认计划，可以在会话里单独定时。
+SCHEDULE_OFF = frozenset({"off", "none", "no", "关", "关闭", "禁用", "停", "-", "无"})
+
 # 顶层标量默认值（与 _conf_schema.json 保持一致；list/dict 型默认见各自调用处）
 DEFAULTS: dict = {
     "push_enabled": True,

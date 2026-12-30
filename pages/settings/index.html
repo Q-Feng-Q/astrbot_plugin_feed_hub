@@ -9,6 +9,7 @@
     <script defer src="./history.js"></script>
     <script defer src="./schedule.js"></script>
     <script defer src="./management.js"></script>
+    <script defer src="./organize.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -54,6 +55,41 @@
         </footer>
       </section>
     </main>
+    <dialog id="sessionDrawer" aria-labelledby="drawerTitle" class="side-panel">
+      <div class="heading">
+        <div>
+          <h2 id="drawerTitle"></h2>
+          <small id="drawerDetail"></small>
+        </div>
+        <button id="closeDrawer">关闭</button>
+      </div>
+      <div id="drawerBody" class="panel-scroll"></div>
+      <div class="panel-bottom">
+        <p id="drawerHint" role="status" data-save-hint></p>
+        <div class="actions">
+          <button id="previewDigest">预览已保存的早报</button
+          ><button id="saveDrawer" class="primary">保存设置</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="groupManager" aria-labelledby="groupTitle" class="compact-modal">
+      <div class="heading">
+        <h2 id="groupTitle">管理分组</h2>
+        <button id="closeGroups">关闭</button>
+      </div>
+      <div id="groupBody" class="panel-scroll"></div>
+      <p id="groupHint" role="status" data-save-hint></p>
+      <div class="actions" id="groupActions"></div>
+    </dialog>
+    <dialog id="archive" aria-labelledby="archiveTitle" class="compact-modal">
+      <div class="heading">
+        <h2 id="archiveTitle"></h2>
+        <button id="closeArchive">关闭</button>
+      </div>
+      <div id="archiveBody" class="panel-scroll"></div>
+      <p id="archiveHint" role="status" data-save-hint></p>
+      <div class="actions" id="archiveActions"></div>
+    </dialog>
     <dialog id="manager" aria-labelledby="managerTitle">
       <div class="heading">
         <h2 id="managerTitle"></h2>
@@ -68,7 +104,7 @@
         <h2 id="plansTitle">我的推送方案</h2>
         <button id="closePlans">关闭</button>
       </div>
-      <p>方案只保存来源组合。修改或删除方案不会影响已套用的会话。</p>
+      <p>方案只保存来源。持续同步的会话会跟随方案更新，复制一次的会话保持独立。</p>
       <div id="planList"></div>
       <button id="newPlan" class="primary">＋ 新建方案</button>
     </dialog>

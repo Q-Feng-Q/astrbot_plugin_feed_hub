@@ -107,7 +107,7 @@ function createHistoryPanel({ $, esc, request, describe, findSource, preview, ov
       ${row.note ? '<p>' + mark(row.note) + '</p>' : ''}
       ${row.body ? '<div class="log-text">' + mark(row.body) + '</div>' : ''}
       ${detail ? '<div class="delivery-list">' + detail + '</div>' : ''}
-      ${source ? '<button data-fetch="' + esc(source) + '">重新抓取并预览</button>' : ''}
+      ${source && (source !== 'digest' || resultsByTarget.length) ? `<button data-fetch="${esc(source)}" ${source === 'digest' ? `data-test-target="${esc(resultsByTarget[0].target)}"` : ''}>重新抓取并预览</button>` : ''}
       </div></details>`;
   }
   function show(data) {
