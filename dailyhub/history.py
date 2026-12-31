@@ -17,7 +17,17 @@ from .sources import render_text
 
 RETENTION = 72 * 3600
 PAGE_SIZE = 15
-ORIGINS = ("scheduled", "push", "command", "tool", "rss", "preview", "test", "retry")
+ORIGINS = (
+    "scheduled",
+    "push",
+    "command",
+    "tool",
+    "rss",
+    "preview",
+    "test",
+    "retry",
+    "watch",
+)
 RESULTS = ("ok", "unchanged", "empty", "error")
 _URL = re.compile(r"(?i)https?://[^\s<>]+")
 _SECRET = re.compile(
@@ -53,6 +63,12 @@ class Fetch:
     def builtin(self, source, raw, limit):
         """复用各资讯源的文字版，图片推送也有可搜索的标题。"""
         if raw is None:
+            return
+        if source.key == "steam" and not raw.get("items"):
+            self.status, self.note = (
+                "empty",
+                f"检查 {raw['scanned']} 款游戏，没有可核实的匹配折扣。",
+            )
             return
         self.status, self.note = "ok", ""
         try:

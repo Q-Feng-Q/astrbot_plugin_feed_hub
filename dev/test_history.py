@@ -64,6 +64,21 @@ class TestHistory(unittest.IsolatedAsyncioTestCase):
             "ai": {"headlines": [{"title": "样例概览"}], "summary": "摘要"},
             "gold": {"metals": [{"name": "样例金价", "today_price": "100"}]},
             "game": [{"name": "样例新游", "released": "2026-12-01"}],
+            "steam": {
+                "mode": "hot",
+                "scanned": 1,
+                "items": [
+                    {
+                        "name": "样例优惠",
+                        "price": 990,
+                        "base": 9900,
+                        "discount": 90,
+                        "tag": "new",
+                        "low": 990,
+                        "url": "https://example.org/hidden",
+                    }
+                ],
+            },
             "bangumi": [{"name_cn": "样例番剧"}],
             "epic": [{"title": "样例喜加一", "is_free_now": True}],
         }

@@ -7,7 +7,7 @@ import secrets
 from copy import deepcopy
 from pathlib import Path
 
-from . import backup, profiles, routing, sources
+from . import backup, game_watch, profiles, routing, sources, steam
 from .config import SCHEDULE_OFF
 from .rss import http_url, words
 from .targets import platform_id, platforms, targets
@@ -100,6 +100,7 @@ def preferences(data, config=None, platform=""):
         "plans": plans,
         "pinned": raw.get("pinned", []),
         "groups": deepcopy(raw.get("groups", [])),
+        "watches": deepcopy(raw.get("watches", {})),
         "rules": deepcopy(raw.get("rules", {})),
     }
     return (
@@ -372,6 +373,58 @@ class Panel:
             plugin.apply_settings(refresh_rss=refresh_rss)
         return result
 
+    async def watch(self, payload, user):
+        """网页与管理员指令共用的按会话关注。写入前重新检查修订号。"""
+        plugin = self.plugin
+        id_ = steam.app_id(payload["id"])
+        if not id_:
+            raise ValueError("请先选择正确的游戏。")
+        platform = plugin._platform()
+        recipients = targets(words(payload["targets"]), platform)
+        if not recipients:
+            raise ValueError("请先选择接收会话。")
+        remove = payload.get("remove", False)
+        if type(remove) is not bool:
+            raise TypeError("关注操作不正确。")
+        if not remove:
+            plugin.games.ensure_enabled()
+            game = await plugin.steam.details(id_)
+            watch = game_watch.make_watch(
+                id_,
+                game["name"],
+                payload.get("condition", "sale"),
+                payload.get("limit"),
+            )
+
+        def build(data, old):
+            ui = preferences(data, old, platform)
+            record = {
+                "user": user,
+                "token": secrets.token_urlsafe(18),
+                "ui": deepcopy(ui),
+            }
+            watching = ui.setdefault("watches", {})
+            for umo in recipients:
+                rows = watching.get(umo, [])
+                existing = next((i for i, v in enumerate(rows) if v["id"] == id_), None)
+                if remove:
+                    if existing is not None:
+                        rows.pop(existing)
+                    if not rows:
+                        watching.pop(umo, None)
+                elif existing is None:
+                    if len(rows) >= game_watch.MAX_GAMES:
+                        raise ValueError(
+                            f"每个会话最多关注 {game_watch.MAX_GAMES} 款游戏。"
+                        )
+                    watching.setdefault(umo, []).append(watch)
+                else:
+                    rows[existing] = watch
+            data["ui"] = profiles.compact(ui)
+            return {}, record
+
+        return await self._commit(payload, build)
+
     async def reconcile_plans(self, umo, *, removed_feed=False):
         """聊天指令修改名单后，立即解除已不匹配的关联，避免再次订回后意外恢复同步。"""
         plugin = self.plugin
@@ -443,6 +496,7 @@ class Panel:
             if "feeds" in undo:
                 restore_feeds(data, undo)
             data["ui"] = undo["ui"]
+            game_watch.restore_marks(data, undo)
             return undo.get("config", {}), None
 
         result = await self._commit(payload, build)
@@ -471,6 +525,7 @@ class Panel:
                     raise ValueError("只能撤销最近一次会话修改，请刷新后确认当前设置。")
                 change = undo["change"]
                 ui = undo["previous_ui"]
+                game_watch.restore_marks(data, undo)
             else:
                 command = profiles.update_session(ui, payload, platform)
                 if command.get("mode") == "settings":
@@ -529,6 +584,9 @@ class Panel:
             result = self.snapshot(data)
             if "ui" in data:
                 data["ui"] = result["ui"]
+                dropped = game_watch.prune_marks(data)
+                if dropped and record:
+                    record["removed_alerts"] = dropped
             if result["revision"] == payload.get("revision"):
                 record = None
             if record:

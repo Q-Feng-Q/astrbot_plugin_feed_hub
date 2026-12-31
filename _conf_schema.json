@@ -287,6 +287,19 @@
       "targets": {"description": "推送/订阅名单 (UMO)", "type": "list", "items": {"type": "string"}, "default": [], "hint": "本源定时/手动推送的目标会话名单（仅控制推送，不影响获取指令）。每项填一个会话 UMO（形如 aiocqhttp:GroupMessage:123456），在目标会话发 /sid 获取。"}
     }
   },
+  "src_steam": {
+    "description": "🏷️【游戏】Steam 国区折扣与关注",
+    "type": "object",
+    "items": {
+      "enabled": {"description": "启用", "type": "bool", "default": true, "hint": "关闭后停止榜单、查价与关注提醒。Steam 提供现价，小黑盒补充国区价格历史。"},
+      "theme": {"description": "主题", "type": "string", "options": ["浅色", "深色"], "default": "浅色"},
+      "output": {"description": "榜单输出形式", "type": "string", "options": ["图片", "文字", "图文"], "default": "文字"},
+      "scan_count": {"description": "热销折扣检查数量", "type": "int", "default": 30, "slider": {"min": 10, "max": 50, "step": 5}, "hint": "从国区热销折扣中筛选史低和新史低。数量越多，首次加载时间越长。"},
+      "watch_minutes": {"description": "关注游戏查价间隔（分钟）", "type": "int", "default": 180, "slider": {"min": 30, "max": 1440, "step": 30}, "hint": "只检查设置了提醒的游戏，同一游戏由多个会话共享查价。"},
+      "schedule": {"description": "榜单推送计划", "type": "string", "default": "", "hint": "留空跟随实时默认计划，off 仅手动获取榜单。关注游戏独立检查。"},
+      "targets": {"description": "榜单推送名单 (UMO)", "type": "list", "items": {"type": "string"}, "default": [], "hint": "只接收关注游戏提醒时无需订阅整张榜单。"}
+    }
+  },
   "src_game": {
     "description": "🕹【游戏】即将发售游戏（RAWG）",
     "type": "object",

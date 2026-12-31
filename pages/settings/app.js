@@ -18,7 +18,7 @@ const lines = (text) => [
   ),
 ];
 const copy = (value) => JSON.parse(JSON.stringify(value));
-const marks = ['报', 'AI', 'EP', 'IT', '榜', '金', '抖', '书', 'B', '微', '番', '游'];
+const marks = ['报', 'AI', 'EP', 'IT', '榜', '金', '抖', '书', 'B', '微', '番', '游', '促'];
 let api,
   state,
   dirty = false,
@@ -63,6 +63,10 @@ function changed() {
 }
 function summary() {
   manager.stats();
+  if (tab === 'games') {
+    $('summary').textContent = 'Steam 国区 · 人民币价格';
+    return;
+  }
   if (tab === 'history') {
     $('summary').textContent = '最近 72 小时 · 按服务器日期筛选';
     return;
@@ -195,12 +199,17 @@ function sourceDetail(s, opts) {
         key === 'llm_provider_id'
           ? '留空使用默认模型。'
           : key === 'rawg_api_key'
-            ? '查询即将发售的游戏需要此密钥。'
-            : '',
+            ? '仅查询即将发售的游戏需要此密钥。Steam 查价、史低和关注可直接使用「游戏折扣」。'
+            : s.key === 'steam'
+              ? entry.hint || ''
+              : '',
       ),
     );
   }
   return (
+    (s.key === 'steam'
+      ? '<div class="wide"><p>这里设置整张榜单的计划。只收单款游戏提醒时，无需订阅榜单。<button data-tab="games">查价与关注</button></p></div>'
+      : '') +
     schedules.field(opts, 'schedule') +
     dest(opts) +
     regular.join('') +
@@ -296,6 +305,7 @@ function filterList() {
     const matches = [
       name,
       s?.command,
+      s?.key === 'steam' ? '游戏折扣 史低 平史低 新史低 关注游戏 冬促 夏促 Steam查价' : '',
       ...obj.targets,
       ...obj.targets.map((t) => sessions.caption(normalize(t))),
     ]
@@ -361,7 +371,7 @@ function settingsPage() {
       ]),
     ) +
     fold('platform', '群号对应的平台', form(['group_platform'])) +
-    `<section class="box backup-box"><div><h2>配置备份</h2><p>保存来源、订阅、会话分组和推送规则。密钥及运营记录不随备份导出。</p></div>
+    `<section class="box backup-box"><div><h2>配置备份</h2><p>保存来源、订阅、游戏关注、会话分组和推送规则。密钥及运营记录不随备份导出。</p></div>
     <div class="actions"><button id="exportBackup">导出配置</button><button id="importBackup">恢复配置</button></div></section>`;
   $('exportBackup').onclick = organizer.exportFile;
   $('importBackup').onclick = organizer.importFile;
@@ -388,6 +398,7 @@ const sessions = createSessionPanel({
   timetable: (id) => manager.timetable(id),
   openSettings: (ids, session) => organizer.settings(ids, session),
   openGroups: (ids) => organizer.groups(ids),
+  openGames: (id) => games.openFor(id),
   today: (id) => manager.today(id),
   openToday: (id) => {
     historyPanel.open({ period: 'today', status: '', target: id, merge: false });
@@ -409,6 +420,19 @@ const manager = createManager({
   removeFeed,
   historyPanel,
   openGroup: (key) => openedGroups.add(key),
+});
+const games = createGamesPanel({
+  $,
+  esc,
+  sessions,
+  quick,
+  flush,
+  normalize,
+  openPicker,
+  readGroups,
+  go,
+  getState: () => state,
+  post: (payload) => request('apiPost', payload),
 });
 const organizer = createOrganizer({
   $,
@@ -456,6 +480,7 @@ function readGroups() {
 function render() {
   bindings = [];
   historyPanel.stop();
+  games.stop();
 
   $('reload').textContent = tab === 'history' ? '刷新记录' : '刷新';
   summary();
@@ -466,6 +491,7 @@ function render() {
   if (tab === 'settings') settingsPage();
   else if (tab === 'targets') targetsPage();
   else if (tab === 'history') historyPanel.render();
+  else if (tab === 'games') games.render();
   else renderList();
 }
 

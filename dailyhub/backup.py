@@ -77,6 +77,8 @@ def unpack(archive, old, current_feeds):
     ):
         raise TypeError("配置备份不完整。")
     # 忽略手工插入的密钥，保留当前 AstrBot 上的密钥。
+    # 兼容 v1.0 导出的备份。旧版本没有 Steam 来源，不替旧会话开启新榜单。
+    config.setdefault("src_steam", {**old["src_steam"], "targets": []})
     config["shortlink_api_key"] = None
     config["src_game"]["rawg_api_key"] = None
     for key in (*_URLS, "api_fallback_hosts"):
@@ -107,6 +109,7 @@ def describe(config, feeds, ui, old_feeds):
             v for k, src in cfg.items() if k.startswith("src_") for v in src["targets"]
         }
         result.update(v for f in subscriptions for v in f["targets"])
+        result.update(ui.get("watches", {}))
         return result - set(cfg["paused_targets"])
 
     return {
@@ -114,6 +117,7 @@ def describe(config, feeds, ui, old_feeds):
         "feeds": len(feeds),
         "removed": len({v["key"] for v in old_feeds} - {v["key"] for v in feeds}),
         "plans": len(ui["plans"]),
+        "watches": sum(map(len, ui.get("watches", {}).values())),
         "groups": len(ui.get("groups", [])),
         "push": config["push_enabled"],
     }

@@ -8,6 +8,7 @@ function createHistoryPanel({ $, esc, request, describe, findSource, preview, ov
     command: '指令查询',
     tool: 'AI 工具',
     rss: 'RSS 轮询',
+    watch: '游戏关注',
     preview: '面板预览',
     test: '测试推送',
   };

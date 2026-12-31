@@ -3,15 +3,93 @@
 import asyncio
 import json
 import sys
+from unittest.mock import AsyncMock
 
+from dailyhub import steam
 from dailyhub.delivery import SessionDelivery
+from dailyhub.game_watch import GameWatch
 from dev.test_management import FRIEND, GROUP, OWNER, ManagementCase
+
+
+def install_games(plugin):
+    """固定三种价格状态，测试不访问外部服务。"""
+    api = plugin.steam = plugin.scheduler.steam = steam.SteamStore(plugin.cfg)
+    plugin.games = GameWatch(plugin)
+    quotes = [
+        dict(
+            steam._offer(42, "星海远航 <标准版>", price=5900, base=11800, discount=50),
+            tag="new",
+            low=5900,
+            prior=7500,
+            low_date="2026-12-18",
+            changes=[
+                ("2026-12-18", 5900),
+                ("2026-12-05", 11800),
+                ("2026-11-24", 7500),
+                ("2026-10-03", 11800),
+            ],
+        ),
+        dict(
+            steam._offer(43, "长夜研究所", price=9900, base=19800, discount=50),
+            tag="equal",
+            low=9900,
+            prior=9900,
+            low_date="2025-07-03",
+        ),
+        steam._offer(44, "星海远航：失落的灯塔", price=2990, base=4600, discount=35),
+    ]
+    by_id = {g["id"]: g for g in quotes}
+    api.board = AsyncMock(
+        return_value={
+            "mode": "hot",
+            "items": quotes,
+            "scanned": 3,
+            "fallback": False,
+            "missing": 1,
+        }
+    )
+
+    def details(id_):
+        if id_ not in by_id:
+            raise steam.SteamError("未找到该游戏。")
+        return by_id[id_]
+
+    def lookup(url, params):
+        assert url.endswith("/storesearch/")
+        return {
+            "items": [
+                {
+                    "type": "app",
+                    "name": g["name"],
+                    "id": g["id"],
+                    "price": {
+                        "currency": "CNY",
+                        "initial": g["base"],
+                        "final": g["price"],
+                    },
+                }
+                for g in quotes
+                if params["term"] in g["name"]
+            ]
+        }
+
+    api.details = AsyncMock(side_effect=details)
+    api._request = AsyncMock(side_effect=lookup)
+    original = plugin.scheduler.fetch_raw
+
+    async def fetch(source):
+        if source.key == "steam":
+            return await api.board()
+        return await original(source)
+
+    plugin.scheduler.fetch_raw = fetch
 
 
 class SettingsFixture(ManagementCase):
     async def start_fixture(self):
         await self.asyncSetUp()
         self.raw["src_ai"]["targets"] = [GROUP]
+        install_games(self.plugin)
         self.plugin._dedup_store = self.scheduler._dedup
         delivery = SessionDelivery(self.plugin)
         self.plugin.delivery = self.rss.delivery = self.scheduler.delivery = delivery
@@ -38,6 +116,8 @@ class SettingsFixture(ManagementCase):
             return {"count": self.send.await_count}
         if action in ("sessions", "undo_sessions"):
             return await self.panel.edit_sessions(body, OWNER)
+        if action == "watch":
+            return await self.panel.watch(body, OWNER)
         if action == "preferences":
             return await self.panel.preferences(body, OWNER)
         if action == "undo":

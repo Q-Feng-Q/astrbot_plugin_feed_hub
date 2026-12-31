@@ -2,7 +2,7 @@
 
 import re
 
-from . import routing, sources
+from . import game_watch, routing, sources, steam
 from .rss import words
 from .targets import target, targets
 
@@ -61,6 +61,11 @@ def rule(raw, available):
         if plan not in available:
             raise ValueError("关联的推送方案已不存在，请重新选择。")
         value["plan"] = plan
+    board = raw.get("steam", "hot")
+    if board not in steam.MODES:
+        raise ValueError("请选择有效的 Steam 折扣榜。")
+    if board != "hot":
+        value["steam"] = board
     mode = raw.get("mode", "default")
     if mode not in ("default", "fixed", "digest"):
         raise ValueError("请选择默认、独立定时或合并早报。")
@@ -78,7 +83,7 @@ def rule(raw, available):
 def compact(ui):
     """保留旧版界面数据格式，空设置不影响修订号。"""
     ui["rules"] = {k: v for k, v in ui.get("rules", {}).items() if v}
-    for key in ("rules", "groups"):
+    for key in ("rules", "groups", "watches"):
         if not ui.get(key):
             ui.pop(key, None)
     return ui
@@ -112,6 +117,7 @@ def checked_ui(raw, data, config, platform):
         "plans": named,
         "pinned": targets(words(raw.get("pinned", [])), platform),
         "groups": groups(raw.get("groups", []), platform),
+        "watches": game_watch.checked(raw.get("watches", {}), platform),
         "rules": {
             target(k, platform): rule(v, available)
             for k, v in raw.get("rules", {}).items()
@@ -138,6 +144,7 @@ def update_session(ui, body, platform):
     for umo in values:
         if mode == "forget":
             rules.pop(umo, None)
+            ui.get("watches", {}).pop(umo, None)
             continue
         current = {**rules.get(umo, {}), **overrides}
         if mode in ("add", "remove", "replace") and "plan" not in overrides:

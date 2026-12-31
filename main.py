@@ -1,6 +1,6 @@
 """astrbot_plugin_feed_hub 主入口（薄编排层）。
 
-每日资讯：60秒新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / 即将发售游戏。
+每日资讯：60秒新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / 即将发售游戏 / Steam 国区折扣。
 - 手动获取：/新闻 /ai /epic /微博 … （所有人，回显当前会话）
 - 手动推送：/推送 [源名]（管理员，推给已订阅会话）
 - 订阅管理：/订阅资讯 [源名]、/取消订阅资讯 [源名]、/订阅状态、/资讯菜单
@@ -19,7 +19,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.api.web import json_response, request
 from astrbot.core.star.filter.command import GreedyStr
 
-from .dailyhub import sources, targets
+from .dailyhub import game_watch, sources, steam, targets
 from .dailyhub.actions import Actions
 from .dailyhub.client import SixtyClient
 from .dailyhub.config import Config
@@ -40,8 +40,8 @@ from .dailyhub.summarizer import DEFAULT_RSS_URL, AiDaily
     "astrbot_plugin_feed_hub",
     "Q-Feng-Q",
     "60s新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / "
-    "即将发售游戏 等多源资讯聚合，支持按会话分组、定时推送和合并早报。",
-    "v1.0.0",
+    "即将发售游戏 / Steam 折扣与史低提醒，支持会话分组、定时推送和合并早报。",
+    "v1.1.0",
     "https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub",
 )
 class FeedHub(Star):
@@ -82,7 +82,9 @@ class FeedHub(Star):
             self.cfg, self.client, self.html_render, self.shortener
         )
         self.subs = SubscriptionStore(self.cfg, sources.all_keys(), self._platform)
+        self.steam = steam.SteamStore(self.cfg)
         self.scheduler = HubScheduler(
+            steam_store=self.steam,
             cfg=self.cfg,
             srcs=sources,
             client=self.client,
@@ -102,6 +104,7 @@ class FeedHub(Star):
             platform=self._platform,
             history=self.history,
         )
+        self.games = game_watch.GameWatch(self)
         self.delivery = SessionDelivery(self)
         self.scheduler.delivery = self.rss.delivery = self.delivery
         self.panel = Panel(self)
@@ -249,6 +252,8 @@ class FeedHub(Star):
                     result = await targets.groups(self.context)
                 elif body.get("action") == "history":
                     result = await self.history.query(body)
+                elif body.get("action") == "watch":
+                    result = await self.panel.watch(body, user)
                 elif body.get("action") in ("sessions", "undo_sessions"):
                     result = await self.panel.edit_sessions(body, user)
                 elif body.get("action") in ("export", "inspect_backup", "restore"):
@@ -297,6 +302,7 @@ class FeedHub(Star):
         self.history.start()
         self.scheduler.start()
         self.delivery.start()
+        self.games.start()
         await self.rss.start()
         logger.info(
             "[feed_hub] 短链服务 enabled=%s（已填地址=%s，已填Key=%s）",
@@ -314,10 +320,12 @@ class FeedHub(Star):
             routes[:] = [
                 r for r in routes if getattr(r[1], "__self__", None) is not self
             ]
+        await self.games.stop()
         await self.delivery.stop()
         await self.scheduler.stop()
         await self.rss.stop()
         await self.history.stop()
+        await self.steam.close()
         await self.client.close()
         await self.shortener.close()
         logger.info("[feed_hub] 已停用")
@@ -407,11 +415,147 @@ class FeedHub(Star):
         async for r in self._emit(event, "bangumi"):
             yield r
 
+    # AstrBot 的 GreedyStr 省略参数时会给空串，声明默认值则会丢失第二个词及后续参数。
     @filter.command("游戏", alias={"新游", "游戏发售", "即将发售", "游戏发售日"})
-    async def cmd_game(self, event: AstrMessageEvent):
-        """获取即将发售游戏（RAWG，需配置 API Key）"""
+    async def cmd_game(self, event: AstrMessageEvent, query: GreedyStr):
+        """不带参数查看即将发售游戏，带游戏名或编号查 Steam 国区价格。"""
+        if query.strip():
+            if not self.cfg.bool("enable_get_commands"):
+                return
+            key = query.strip().lower()
+            modes = {
+                "史低": "low",
+                "新史低": "new",
+                "折扣": "hot",
+                "冬促": "hot",
+                "夏促": "hot",
+                "steam": "hot",
+            }
+            if key not in modes:
+                yield event.plain_result(await self._price_answer(query))
+                return
+            async for item in self._steam_board(event, modes[key]):
+                yield item
+            return
         async for r in self._emit(event, "game"):
             yield r
+
+    async def _price_answer(self, query):
+        if not query.strip():
+            return "示例 /Steam查价 艾尔登法环、/Steam查价 1245620，也可以粘贴 Steam 商店链接。"
+        try:
+            result = await self.games.query(query, "command")
+            if result.get("choices"):
+                return game_watch.choices_text(result["choices"])
+            return "🎮 Steam 国区\n" + steam.format_game(result["game"], detail=True)
+        except ValueError as exc:
+            return str(exc)
+
+    async def _steam_board(self, event, mode):
+        if self.cfg.bool("enable_get_commands"):
+            parts = await self.scheduler.get_one(
+                sources.SOURCE_MAP["steam"], board=mode
+            )
+            for comps in self._split_chains(parts):
+                yield event.chain_result(comps)
+
+    @filter.command(
+        "Steam折扣",
+        alias={
+            "steam折扣",
+            "游戏折扣",
+            "Steam冬促",
+            "steam冬促",
+            "冬促",
+            "Steam夏促",
+            "steam夏促",
+            "Steam热销",
+            "Steam促销",
+        },
+    )
+    async def cmd_steam(self, event: AstrMessageEvent):
+        """获取 Steam 国区热销打折游戏。"""
+        async for result in self._steam_board(event, "hot"):
+            yield result
+
+    @filter.command("Steam史低", alias={"steam史低", "史低", "史低游戏"})
+    async def cmd_steam_low(self, event: AstrMessageEvent, query: GreedyStr):
+        """获取史低榜，或查询单款游戏价格。"""
+        if query.strip() and self.cfg.bool("enable_get_commands"):
+            yield event.plain_result(await self._price_answer(query))
+            return
+        async for result in self._steam_board(event, "low"):
+            yield result
+
+    @filter.command("Steam新史低", alias={"steam新史低", "新史低", "新史低游戏"})
+    async def cmd_steam_new(self, event: AstrMessageEvent):
+        """仅获取本轮打破历史低价的热销游戏。"""
+        async for result in self._steam_board(event, "new"):
+            yield result
+
+    @filter.command(
+        "Steam查价",
+        alias={"steam查价", "游戏价格", "查游戏价格", "Steam价格", "steam价格"},
+    )
+    async def cmd_steam_price(self, event: AstrMessageEvent, query: GreedyStr):
+        """按名称、AppID、商店链接查单款游戏当前价格与史低。"""
+        if self.cfg.bool("enable_get_commands"):
+            yield event.plain_result(await self._price_answer(query))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("关注游戏", alias={"Steam关注", "steam关注"})
+    async def cmd_watch(self, event: AstrMessageEvent, query: GreedyStr):
+        """按当前会话关注单款游戏，可指定提醒条件。"""
+        try:
+            message = await game_watch.change_in_chat(
+                self, event.unified_msg_origin, query
+            )
+        except ValueError as exc:
+            message = str(exc)
+        yield event.plain_result(message)
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("取消关注游戏", alias={"取关游戏", "取消游戏关注"})
+    async def cmd_unwatch(self, event: AstrMessageEvent, query: GreedyStr):
+        """按 AppID 或已关注的完整名称取消当前会话的关注。"""
+        try:
+            message = await game_watch.change_in_chat(
+                self, event.unified_msg_origin, query, remove=True
+            )
+        except ValueError as exc:
+            message = str(exc)
+        yield event.plain_result(message)
+
+    @filter.command("关注列表", alias={"游戏关注列表", "我的关注游戏"})
+    async def cmd_watches(self, event: AstrMessageEvent):
+        """列出本会话的游戏和提醒条件。"""
+        if self.cfg.bool("enable_get_commands"):
+            yield event.plain_result(
+                game_watch.listed(await self.games.list_for(event.unified_msg_origin))
+            )
+
+    @filter.command("关注游戏价格", alias={"关注价格", "关注游戏查价"})
+    async def cmd_watched_prices(self, event: AstrMessageEvent):
+        """仅获取本会话关注的游戏报价，不改变自动提醒。"""
+        if not self.cfg.bool("enable_get_commands"):
+            return
+        try:
+            games = await self.games.prices_for(event.unified_msg_origin, "command")
+        except ValueError as exc:
+            yield event.plain_result(str(exc))
+            return
+        if not games:
+            yield event.plain_result(game_watch.listed([]))
+        for start in range(0, len(games), 15):
+            lines = ["🎮 本会话关注 · Steam 国区"]
+            for game in games[start : start + 15]:
+                text = (
+                    game["name"] + " · 暂时无法查价"
+                    if game.get("unavailable")
+                    else steam.format_game(game)
+                )
+                lines.append(f"{game['id']}  {text}")
+            yield event.plain_result("\n".join(lines))
 
     # ================================================================== #
     # LLM 函数工具（用户与 AI 对话时，AI 可自动调用获取资讯）
@@ -421,18 +565,24 @@ class FeedHub(Star):
         """获取并直接发送指定资讯源/热榜的官方数据卡片（图/文/图文，与对应指令输出完全一致）。
         触发词：今天金价、黄金多少钱、金价、看看微博热搜、60秒新闻、今日新闻、AI日报、
         epic喜加一、epic免费游戏、IT资讯、IT热榜、抖音热搜、小红书热搜、B站热搜、
-        今日番剧、新番放送、即将发售游戏、游戏发售。
+        今日番剧、新番放送、即将发售游戏、游戏发售、Steam 折扣、Steam 史低、Steam 新史低。
 
         当用户想看上述任一资讯时，优先调用本工具（直接返回对应官方源的现成数据卡片、自动
         发送给用户，比联网搜索更准更快），调用后不要自己再复述或总结卡片内容；只有当用户
         明确要求「用网络搜索 / 联网搜索查最新」时，才改用 web_search。
 
         Args:
-            source(string): 资讯源名称。可选：新闻、60s、ai、epic、it资讯、it热搜、金价、抖音、小红书、b站、微博、新番、游戏；也支持中文全名如「微博热搜」「黄金价格」「今日番剧」「即将发售游戏」
+            source(string): 资讯源名称。可选：新闻、60s、ai、epic、it资讯、it热搜、金价、抖音、小红书、b站、微博、新番、游戏、Steam折扣、Steam史低、Steam新史低；也支持中文全名如「微博热搜」「黄金价格」「今日番剧」「即将发售游戏」
         """
         if not self.cfg.bool("llm_tool_enabled"):
             return
-        key = sources.resolve(source)
+        board = {
+            "steam史低": "low",
+            "史低": "low",
+            "steam新史低": "new",
+            "新史低": "new",
+        }.get(source.strip().lower())
+        key = "steam" if board else sources.resolve(source)
         if not key:
             names = "、".join(s.name for s in sources.SOURCES)
             yield event.plain_result(f"未识别的资讯源「{source}」。可用源：{names}")
@@ -440,7 +590,7 @@ class FeedHub(Star):
         src = sources.SOURCE_MAP[key]
         # 与指令同款渲染：按该源「输出形式」出图/文/图文
         for comps in self._split_chains(
-            await self.scheduler.get_one(src, origin="tool")
+            await self.scheduler.get_one(src, origin="tool", board=board or "hot")
         ):
             yield event.chain_result(comps)
         event.stop_event()  # 卡片已发，终止事件，避免 AI 再附加一段回复
@@ -508,6 +658,7 @@ class FeedHub(Star):
                 paused
                 and not self.subs.list_for_umo(umo)
                 and not await self.rss.list_for(umo)
+                and not await self.games.list_for(umo)
             ):
                 yield event.plain_result(
                     "本会话暂无订阅。用 /订阅资讯 添加全部内置源。"
@@ -516,7 +667,7 @@ class FeedHub(Star):
             self.subs.set_paused(umo, paused)
             self.rss.refresh()
             message = (
-                "已暂停本会话的资讯和 RSS 推送，保留订阅。用 /设置资讯推送 恢复 重新开启。"
+                "已暂停本会话的资讯、RSS 和游戏提醒，保留订阅。用 /设置资讯推送 恢复 重新开启。"
                 if paused
                 else "已恢复本会话的推送，按当前会话设置发送。"
             )
@@ -526,7 +677,7 @@ class FeedHub(Star):
             return
         if not selection:
             yield event.plain_result(
-                "用 /设置资讯推送 新闻,AI,微博 替换本会话的内置源，RSS 保持不变。\n"
+                "用 /设置资讯推送 新闻,AI,微博 替换本会话的内置源，RSS 和游戏关注保持不变。\n"
                 "也可指定 全部、暂停 或 恢复。发送 /订阅状态 查看当前设置。"
             )
             return
@@ -552,7 +703,7 @@ class FeedHub(Star):
         elif not self.cfg.bool("push_enabled"):
             note = "全局主动推送已暂停。"
         yield event.plain_result(
-            f"本会话的内置源已设为 {names}。RSS 订阅不变。\n{note}"
+            f"本会话的内置源已设为 {names}。RSS 订阅和游戏关注不变。\n{note}"
         )
 
     @filter.permission_type(filter.PermissionType.ADMIN)
@@ -621,7 +772,8 @@ class FeedHub(Star):
         umo = event.unified_msg_origin
         keys = self.subs.list_for_umo(umo)
         feeds = await self.rss.list_for(umo)
-        if not keys and not feeds:
+        watched = await self.games.list_for(umo)
+        if not keys and not feeds and not watched:
             yield event.plain_result(
                 "本会话暂无订阅。用 /订阅资讯 订阅全部，或 /订阅资讯 微博 订阅单个源。"
             )
@@ -640,6 +792,10 @@ class FeedHub(Star):
             lines.append(f"RSS（{len(feeds)}） {names}")
             if not self.cfg.bool("rss_enabled"):
                 lines.append("RSS 轮询已暂停")
+        if watched:
+            lines.append(f"Steam 关注 {len(watched)} 款 · /关注游戏价格")
+        if "steam" in keys:
+            lines.append("Steam 榜单 · " + steam.MODES[self.delivery.board_for(umo)])
         lines.append("用 /资讯菜单 查看各源推送时间。")
         yield event.plain_result("\n".join(lines))
 
@@ -694,6 +850,9 @@ class FeedHub(Star):
         lines += [
             "",
             "🔔=本会话已订阅",
+            "Steam 国区 · /Steam折扣、/史低、/新史低、/Steam查价 游戏名",
+            "游戏关注 · /关注列表、/关注游戏价格",
+            "管理员 · /关注游戏 1245620 史低、/关注游戏 1245620 150元、/取关游戏 1245620",
             "本会话：/设置资讯推送 新闻,AI 或 全部、暂停、恢复",
             "RSS：/RSS列表 · /订阅RSS 地址 名称 · /退订RSS 名称",
             "订阅：/订阅资讯 [源名]（无参=全部） · 取消：/取消订阅资讯 [源名]",

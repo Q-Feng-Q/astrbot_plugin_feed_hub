@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta
 from functools import lru_cache
 
-from . import sources
+from . import sources, steam
 from .config import SCHEDULE_OFF
 from .history import Fetch
 from .log import logger
@@ -83,7 +83,8 @@ def section(source, raw):
     excerpt = "\n".join(lines[:3])
     if len(excerpt) > 205:
         excerpt = excerpt[:204] + "…"
-    return f"{source.emoji} {source.name}\n{excerpt}"
+    heading = first if source.key == "steam" else f"{source.emoji} {source.name}"
+    return f"{heading}\n{excerpt}"
 
 
 class SessionDelivery:
@@ -91,10 +92,19 @@ class SessionDelivery:
         self.plugin = plugin
         self.now = now
         self.rules = {}
+        self.boards = {}
         self._task = None
         self._last = None
 
+    def board_for(self, umo):
+        return self.boards.get(umo, "hot")
+
     def configure(self, ui):
+        self.boards = {
+            k: v["steam"]
+            for k, v in ui.get("rules", {}).items()
+            if v.get("steam") in steam.MODES
+        }
         self.rules = {
             k: v
             for k, v in ui.get("rules", {}).items()
@@ -216,10 +226,18 @@ class SessionDelivery:
                     raw = await plugin.scheduler.fetch_raw(src)
                 if raw is None:
                     raise ValueError
-                block = section(src, raw)
-                if not block:
-                    return key, None
-                return key, (block, plugin.scheduler._signature(src, raw))
+                variants = {}
+                for mode in steam.MODES if key == "steam" else ("hot",):
+                    content = steam.select_board(raw, mode) if key == "steam" else raw
+                    if key == "steam" and not content["items"]:
+                        continue
+                    block = section(src, content)
+                    if block:
+                        variants[mode] = (
+                            block,
+                            plugin.scheduler._signature(src, content),
+                        )
+                return key, variants
             except Exception:  # noqa: BLE001 - 单个栏目失败不影响早报其他栏目。
                 await plugin.history.write(
                     Fetch(
@@ -233,6 +251,10 @@ class SessionDelivery:
                 return key, None
 
         return dict(await asyncio.gather(*(fetch(k) for k in dict.fromkeys(keys))))
+
+    def _variant(self, results, key, umo):
+        mode = self.board_for(umo) if key == "steam" else "hot"
+        return (results.get(key) or {}).get(mode)
 
     @staticmethod
     def _text(when, blocks):
@@ -251,7 +273,9 @@ class SessionDelivery:
             and (k != "game" or self.plugin.cfg.src(k).get("rawg_api_key"))
         ]
         results = await self._collect(keys, "preview")
-        sections = [data[0] for data in results.values() if data]
+        sections = [
+            data[0] for key in results if (data := self._variant(results, key, umo))
+        ]
         if not sections:
             raise ValueError("没有可合并的内置资讯，请检查选择、来源开关或网络。")
         text = self._text(self.now(), sections)
@@ -295,12 +319,12 @@ class SessionDelivery:
                 signatures = {}
                 for key in keys:
                     if (
-                        not results.get(key)
+                        not (result := self._variant(results, key, umo))
                         or not self.due(key, umo, when)
                         or umo not in plugin.subs.delivery_targets(key)
                     ):
                         continue
-                    block, sig = results[key]
+                    block, sig = result
                     old = cache.get(key, {})
                     if (old.get(umo) if isinstance(old, dict) else old) == sig:
                         continue
@@ -334,8 +358,8 @@ class SessionDelivery:
                         success = False
                     if success:
                         record.delivery(umo, "sent", "合并早报")
-                        for key in signatures:
-                            sent.setdefault(key, []).append(umo)
+                        for key, sig in signatures.items():
+                            sent.setdefault((key, sig), []).append(umo)
                     else:
                         record.delivery(umo, "failed", "早报发送失败")
                 return record
@@ -347,10 +371,8 @@ class SessionDelivery:
                     *(deliver(umo, keys) for umo, keys in entries[offset : offset + 5])
                 )
                 await plugin.history.write(*(r for r in records if r))
-            for key, recipients in sent.items():
-                await plugin.scheduler.remember_delivery(
-                    key, recipients, results[key][1]
-                )
+            for (key, signature), recipients in sent.items():
+                await plugin.scheduler.remember_delivery(key, recipients, signature)
 
     async def retry_digest(self, uid, umo, parts):
         plugin = self.plugin

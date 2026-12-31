@@ -2271,3 +2271,310 @@ article,
     padding-inline: 4px;
   }
 }
+
+/* Steam 国区折扣与按会话关注 */
+.game-tools,
+#watchEditor .panel-scroll {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.game-tools .heading button,
+.game-summary button,
+.game-row button,
+.game-modes button,
+[data-back-results] {
+  padding: 7px 12px;
+  font-size: 13px;
+}
+.game-queries,
+.game-modes,
+#gameLookup,
+.game-recipient,
+.game-summary,
+.game-price > div,
+.game-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.game-queries {
+  gap: 24px;
+}
+#gameLookup {
+  flex: 1.3;
+}
+#gameQuery,
+.game-recipient,
+#gameTarget {
+  flex: 1;
+}
+.game-recipient label {
+  color: var(--muted);
+  font-size: 13px;
+}
+.game-modes {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.game-modes button {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.game-modes button[aria-pressed='true'],
+.game-row .game-follow,
+.game-cut {
+  color: var(--accent);
+  background: var(--wash);
+  border-color: transparent;
+}
+.game-summary {
+  justify-content: space-between;
+  margin: 16px 0 12px;
+}
+#gameInfo {
+  min-height: 21px;
+}
+#gameResults {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-back-results] {
+  justify-self: start;
+}
+.game-list.box {
+  padding: 0 20px;
+}
+.game-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(255px, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  padding: 16px 0;
+}
+.game-row + .game-row {
+  border-top: 1px solid var(--line);
+}
+.game-identity a {
+  color: var(--text);
+  font-weight: 650;
+  font-size: 15px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.game-identity a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.game-identity a span,
+.game-rank,
+.game-price del {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 13px;
+}
+.game-rank {
+  min-width: 23px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.game-row small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.game-rule,
+.session-plan .watch-link {
+  font-weight: 550;
+  color: var(--accent);
+}
+.game-rule {
+  margin-left: 12px;
+}
+.game-price > div {
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.game-price strong {
+  font-size: 18px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.game-cut,
+.game-tag {
+  font-size: 12px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+.game-tag {
+  background: var(--bg);
+  color: var(--muted);
+}
+.game-tag.record {
+  background: var(--warning);
+  color: var(--alert);
+}
+.game-reference {
+  font-size: 12px;
+}
+.game-collections {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(min(225px, 100%), 1fr));
+}
+.game-collections button {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  padding: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#watchEditor {
+  width: min(510px, 95vw);
+}
+#watchEditor #watchGame {
+  padding: 14px;
+  background: var(--bg);
+  border-radius: 10px;
+}
+#watchHint:empty {
+  display: none;
+}
+@media (max-width: 840px) {
+  .game-queries {
+    flex-direction: column;
+    gap: 12px;
+    align-items: stretch;
+  }
+  .game-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 12px;
+  }
+  .game-identity {
+    grid-column: 1/-1;
+    gap: 6px;
+  }
+  .game-rank {
+    min-width: 0;
+    align-self: flex-start;
+    font-size: 12px;
+    padding-top: 3px;
+  }
+  .game-row .actions {
+    gap: 6px;
+  }
+}
+@media (max-width: 540px) {
+  .game-tools.box,
+  .game-list.box {
+    padding-inline: 12px;
+  }
+  .game-tools.box {
+    padding-block: 12px;
+    gap: 12px;
+  }
+  .game-modes {
+    display: grid;
+    grid-template-columns: auto auto auto auto;
+    gap: 2px;
+  }
+  .game-modes button {
+    font-size: 12px;
+    padding: 8px 3px;
+  }
+  #gameQuery {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+  .game-price > div {
+    gap: 5px;
+  }
+  .game-row .actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .game-row button {
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+  .game-summary button {
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+  .game-cut,
+  .game-tag {
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 450px) {
+  nav[aria-label='管理栏目'] {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0 8px;
+  }
+  nav[aria-label='管理栏目'] button {
+    padding: 7px 0;
+    font-size: 13px;
+  }
+}
+
+/* 点击历史报价，可在确认前修改目标价和会话。 */
+.recent-prices .heading {
+  margin-bottom: 12px;
+}
+.recent-prices button {
+  display: grid;
+  grid-template-columns: auto minmax(16px, 1fr) minmax(56px, auto) auto;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  background: none;
+  padding: 10px 6px;
+  border: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-weight: 400;
+}
+.recent-prices button strong {
+  text-align: right;
+  color: var(--text);
+}
+.recent-prices button > span:last-child {
+  color: var(--accent);
+}
+.price-track,
+.price-track span {
+  height: 8px;
+  border-radius: 6px;
+  display: block;
+}
+.price-track {
+  background: var(--bg);
+}
+.price-track span {
+  background: var(--focus);
+  opacity: 0.48;
+}
+.recent-prices button:first-of-type .price-track span,
+.recent-prices button:hover .price-track span {
+  opacity: 1;
+}
+@media (max-width: 540px) {
+  .recent-prices.box {
+    padding: 14px 12px;
+  }
+  .recent-prices button {
+    gap: 7px;
+    padding: 10px 0;
+    font-size: 12px;
+  }
+  .recent-prices .heading {
+    gap: 4px;
+  }
+}

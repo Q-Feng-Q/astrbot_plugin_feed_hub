@@ -8,7 +8,6 @@
 """
 
 from dataclasses import dataclass
-from typing import Optional
 
 from . import kinds
 
@@ -148,6 +147,24 @@ SOURCES = [
         "game",
         special="game",
     ),
+    SourceDef(
+        "steam",
+        "Steam 国区折扣",
+        "🏷️",
+        (
+            "Steam折扣",
+            "steam折扣",
+            "Steam冬促",
+            "steam冬促",
+            "Steam热销",
+            "Steam促销",
+            "游戏折扣",
+        ),
+        "游戏",
+        "hot",
+        "steam",
+        special="steam",
+    ),
 ]
 
 SOURCE_MAP = {s.key: s for s in SOURCES}
@@ -161,7 +178,7 @@ for _s in SOURCES:
         _ALIAS_MAP[_a.lower()] = _s.key
 
 
-def resolve(name: str) -> Optional[str]:
+def resolve(name: str) -> str | None:
     """把用户输入（key / 中文名 / 别名）解析为源 key；无法识别返回 None。"""
     if not name:
         return None

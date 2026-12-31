@@ -21,6 +21,7 @@ FILES = (
     "pages/settings/schedule.js",
     "pages/settings/management.js",
     "pages/settings/organize.js",
+    "pages/settings/games.js",
     "pages/settings/app.js",
 )
 

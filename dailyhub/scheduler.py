@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
-from . import kinds
+from . import kinds, steam
 from .config import SCHEDULE_OFF
 from .history import Fetch
 from .log import logger
@@ -46,6 +46,7 @@ class HubScheduler:
         dedup_store,  # JsonStore（push_cache）
         send_rendered: Callable,  # async (umo, rendered_dict) -> bool
         history=None,
+        steam_store=None,
         llm_ask_factory: Callable | None = None,  # () -> (async (prompt)->str) | None
     ):
         self._cfg = cfg
@@ -54,6 +55,7 @@ class HubScheduler:
         self._renderer = renderer
         self._subs = subs
         self._ai = ai_daily
+        self.steam = steam_store
         self._dedup = dedup_store
         self._send_rendered = send_rendered
         self._llm_ask_factory = llm_ask_factory
@@ -191,6 +193,14 @@ class HubScheduler:
     # 推送管线（定时 + 手动 /推送 共用）
     # ------------------------------------------------------------------ #
     async def fetch_raw(self, source) -> Any:
+        if source.special == "steam":
+            if not self.steam:
+                return None
+            try:
+                return await self.steam.board()
+            except steam.SteamError as exc:
+                logger.warning("[feed_hub] Steam 国区折扣读取失败 %s", exc)
+                return None
         if source.special == "ai":
             enable = bool(self._src_cfg("ai").get("enable_summary", False))
             llm_ask = None
@@ -212,10 +222,20 @@ class HubScheduler:
         return await self._client.fetch(source.endpoint)
 
     @asynccontextmanager
-    async def _tracked_fetch(self, source, origin):
+    async def _tracked_fetch(self, source, origin, board="hot", *, shared=None):
         entry = Fetch(source.name, origin, source="src_" + source.key)
+        if source.key == "steam":
+            entry.name = "Steam " + steam.MODES[board]
+            entry.source = "steam:" + board
         try:
-            raw = await self.fetch_raw(source)
+            if shared is not None and source.key in shared:
+                raw = shared[source.key]
+            else:
+                raw = await self.fetch_raw(source)
+                if shared is not None:
+                    shared[source.key] = raw
+            if raw is not None and source.key == "steam":
+                raw = steam.select_board(raw, board)
             if raw is not None and self._history:
                 entry.builtin(source, raw, self._cfg.int("list_top_n"))
             yield raw, entry
@@ -230,7 +250,7 @@ class HubScheduler:
             if self._history:
                 await self._history.write(entry)
 
-    async def get_one(self, source, *, origin="command") -> list:
+    async def get_one(self, source, *, origin="command", board="hot") -> list:
         """手动获取：拉取 + 渲染，返回 part 列表（不涉及订阅/去重）。"""
         if not self._is_enabled(source):
             return [{"type": "text", "value": f"【{source.name}】已关闭。"}]
@@ -242,10 +262,15 @@ class HubScheduler:
                 {
                     "type": "text",
                     "value": f"{source.emoji} {source.name}\n需先在「🕹【游戏】即将发售游戏」"
-                    "源卡片里填写 RAWG API Key（https://rawg.io/apidocs 免费注册获取）。",
+                    "源卡片里填写 RAWG API Key（https://rawg.io/apidocs 免费注册获取）。"
+                    + (
+                        "\n查 Steam 价格无需此密钥。试试 /游戏 艾尔登法环、/Steam折扣、/史低、/新史低 或 /关注游戏价格。"
+                        if self._src_cfg("steam").get("enabled", True)
+                        else ""
+                    ),
                 }
             ]
-        async with self._tracked_fetch(source, origin) as (raw, _):
+        async with self._tracked_fetch(source, origin, board) as (raw, _):
             if raw is None:
                 return [
                     {
@@ -269,42 +294,67 @@ class HubScheduler:
                     or self.delivery.allows(source.key, umo, origin, override_at)
                 )
 
-            targets = [u for u in self._subs.delivery_targets(source.key) if allowed(u)]
-            if not targets:
-                return 0
-            async with self._tracked_fetch(source, origin) as (raw, entry):
-                active = set(targets)
-                for umo in self._subs.targets_of(source.key):
-                    if umo not in active and allowed(umo):
-                        entry.delivery(umo, "skipped", "会话已暂停")
-                if raw is None:
-                    return 0
-                dedup = self._cfg.bool("enable_dedup")
-                sig = self._signature(source, raw) if dedup else None
-                entry.signature = sig or ""
-                if dedup and not force:
-                    previous = await self._dedup_get(source.key)
-                    if isinstance(previous, dict):
-                        targets = [t for t in targets if previous.get(t) != sig]
-                    elif previous == sig:
-                        targets = []
-                    remaining = set(targets)
-                    for umo in active - remaining:
-                        entry.delivery(umo, "skipped", "相同内容已发送")
-                if not targets:
-                    if entry.status == "ok":
-                        entry.status = "unchanged"
-                        entry.note = "已推送过相同内容，跳过重复发送。"
-                    return 0
-                rendered = await self._renderer.render(source, raw)
-                delivered = await self._send_to(
-                    source, targets, rendered, entry, allowed
+            def variant(umo):
+                if self.delivery and source.key == "steam":
+                    return self.delivery.board_for(umo)
+                return "hot"
+
+            # 不同会话的榜单独立渲染、去重及记账，底层使用同一份折扣报价缓存。
+            groups = {}
+            for umo in self._subs.delivery_targets(source.key):
+                if allowed(umo):
+                    groups.setdefault(variant(umo), []).append(umo)
+            total = 0
+            shared = {} if len(groups) > 1 else None
+            for board, members in groups.items():
+
+                def eligible(umo, expected=board):
+                    return allowed(umo) and variant(umo) == expected
+
+                total += await self._push_group(
+                    source, origin, board, members, force, eligible, shared
                 )
-                if not entry.note:
-                    entry.note = f"已推送至 {len(delivered)} / {len(targets)} 个会话。"
-                if delivered and dedup:
-                    await self.remember_delivery(source.key, delivered, sig)
-                return len(delivered)
+            return total
+
+    async def _push_group(self, source, origin, board, targets, force, allowed, shared):
+        async with self._tracked_fetch(source, origin, board, shared=shared) as (
+            raw,
+            entry,
+        ):
+            active = set(targets)
+            for umo in self._subs.targets_of(source.key):
+                if umo not in active and allowed(umo):
+                    entry.delivery(umo, "skipped", "会话已暂停")
+            if raw is None:
+                return 0
+            if source.key == "steam" and not raw["items"]:
+                for umo in targets:
+                    entry.delivery(umo, "skipped", "没有可核实的匹配折扣")
+                return 0
+            dedup = self._cfg.bool("enable_dedup")
+            sig = self._signature(source, raw) if dedup else None
+            entry.signature = sig or ""
+            if dedup and not force:
+                previous = await self._dedup_get(source.key)
+                if isinstance(previous, dict):
+                    targets = [t for t in targets if previous.get(t) != sig]
+                elif previous == sig:
+                    targets = []
+                remaining = set(targets)
+                for umo in active - remaining:
+                    entry.delivery(umo, "skipped", "相同内容已发送")
+            if not targets:
+                if entry.status == "ok":
+                    entry.status = "unchanged"
+                    entry.note = "已推送过相同内容，跳过重复发送。"
+                return 0
+            rendered = await self._renderer.render(source, raw)
+            delivered = await self._send_to(source, targets, rendered, entry, allowed)
+            if not entry.note:
+                entry.note = f"已推送至 {len(delivered)} / {len(targets)} 个会话。"
+            if delivered and dedup:
+                await self.remember_delivery(source.key, delivered, sig)
+            return len(delivered)
 
     def delivery_lock(self, key):
         """手动补发与定时推送共用同一来源锁。"""

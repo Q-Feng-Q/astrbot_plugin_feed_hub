@@ -13,7 +13,7 @@ import json
 import re
 from typing import Any
 
-from . import templates
+from . import steam, templates
 
 
 # ---------------------------------------------------------------------- #
@@ -230,6 +230,48 @@ class RanklistKind(Kind):
                 it["link"] = mapping[cur]
             else:
                 it["url"] = mapping[cur]
+
+
+class SteamKind(Kind):
+    name = "steam"
+    template = templates.RANKLIST_TMPL
+
+    def to_text(self, source, raw, top_n):
+        heading = f"🏷️ Steam 国区 · {steam.MODES[raw['mode']]}"
+        if not raw["items"]:
+            return f"{heading}\n暂无匹配游戏。{steam.board_note(raw)}"
+        lines = [heading]
+        for i, game in enumerate(raw["items"][:top_n], 1):
+            lines.extend([f"{i}. {steam.format_game(game)}", f"   🔗 {game['url']}"])
+        lines.append(steam.board_note(raw))
+        return "\n".join(lines)
+
+    def html_ctx(self, source, raw, top_n, theme):
+        ctx = self._base_ctx(source, theme)
+        ctx["title"] = "Steam 国区 · " + steam.MODES[raw["mode"]]
+        ctx["subtitle"] = steam.board_note(raw)
+        ctx["items"] = [
+            {
+                "rank": i,
+                "title": _esc(steam.format_game(game)),
+                "link": game["url"],
+                "hot": "",
+            }
+            for i, game in enumerate(raw["items"][:top_n], 1)
+        ]
+        return ctx
+
+    def has_content(self, ctx):
+        return bool(ctx.get("items"))
+
+    def dedup_basis(self, raw):
+        return (
+            raw["mode"],
+            [
+                (g["id"], g["price"], g["discount"], g["tag"], g["low"])
+                for g in raw["items"]
+            ],
+        )
 
 
 class NewsKind(_DateSigKind):
@@ -657,6 +699,7 @@ KINDS: dict = {
         AiKind(),
         BangumiKind(),
         GameKind(),
+        SteamKind(),
     )
 }
 

@@ -48,10 +48,11 @@ def plan(config, data, platform, payload):
 
     lists = source_lists(config, data)
     available = set(lists) - {"paused_targets"}
+    watched = set(data.get("ui", {}).get("watches", {}))
     selected = payload.get("items", [])
     if mode in ("replace", "add", "remove") and (
         not isinstance(selected, list)
-        or not selected
+        or (not selected and not (mode == "replace" and set(recipients) <= watched))
         or not all(isinstance(key, str) and key in available for key in selected)
     ):
         raise ValueError("请至少选择一个有效的资讯源。")
@@ -66,11 +67,16 @@ def plan(config, data, platform, payload):
         for umo in canonical[key]:
             if umo in current:
                 current[umo].add(key)
-    for items in current.values():
+    for umo, items in current.items():
         paused = "paused_targets" in items
         items.discard("paused_targets")
         if mode == "forget":
             items.clear()
+            continue
+        if mode == "switch" and not items and umo in watched:
+            # 只关注游戏的会话恢复提醒时，不要误订全部资讯。
+            if not enabled:
+                items.add("paused_targets")
             continue
         if mode == "switch":
             if enabled and not items:
@@ -80,14 +86,14 @@ def plan(config, data, platform, payload):
                     items.add("paused_targets")
                 continue
         elif mode == "replace":
-            paused = paused or not items
+            paused = paused or (not items and umo not in watched)
             items.clear()
             items.update(selected)
         elif mode == "add":
             items.update(selected)
         else:
             items.difference_update(selected)
-        if items and (paused if enabled is None else not enabled):
+        if (items or umo in watched) and (paused if enabled is None else not enabled):
             items.add("paused_targets")
 
     change = Changes()

@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta
 from urllib.parse import urljoin
 
-from . import sources
+from . import sources, steam
 from .delivery import slots
 from .history import Fetch
 from .rss import http_url, parse_feed
@@ -80,6 +80,13 @@ class Actions:
 
     async def dispatch(self, payload, user):
         kind = payload.get("action")
+        if kind == "steam_board":
+            return await self.plugin.games.board(payload.get("mode", "hot"))
+        if kind == "steam_query":
+            return await self.plugin.games.query(payload["query"])
+        if kind == "steam_watched":
+            umo = target(payload["target"], self.plugin._platform())
+            return {"items": await self.plugin.games.prices_for(umo)}
         if kind == "overview":
             return await self.plugin.history.overview(by_target=True)
         if kind == "timetable":
@@ -143,13 +150,33 @@ class Actions:
                             ).get_next(datetime)
                             reason = nxt.strftime("下次 %m-%d %H:%M")
                     for clock in clocks:
-                        times.setdefault(clock, []).append(source.name)
+                        label = source.name
+                        if key == "steam" and policy:
+                            label = "Steam " + steam.MODES[policy.board_for(umo)]
+                        times.setdefault(clock, []).append(label)
                 except (ValueError, OverflowError):
                     reason = "计划无效"
             if reason:
                 other.append({"name": source.name, "plan": reason})
         if opts.get("mode") == "digest":
             times = {k: ["合并早报 · " + "、".join(v)] for k, v in times.items()}
+        if getattr(plugin, "games", None):
+            watched = await plugin.games.list_for(umo)
+            alerts = sum(w["condition"] != "manual" for w in watched)
+            if watched:
+                interval = plugin.cfg.src("steam").get("watch_minutes", 180)
+                other.append(
+                    {
+                        "name": f"Steam 关注 {len(watched)} 款",
+                        "plan": (
+                            "已关闭"
+                            if not plugin.games.enabled()
+                            else f"{alerts} 款每 {interval} 分钟检查"
+                            if alerts
+                            else "仅收藏"
+                        ),
+                    }
+                )
         for feed in await plugin.rss.list_for(umo):
             other.append(
                 {
@@ -176,6 +203,8 @@ class Actions:
         if uid:
             row = await plugin.history.delivery(uid)
             source, name, recipient = row["source"], row["name"], row["target"]
+            if source in steam.BOARD_KEYS:
+                source = "src_steam"
             if row["origin"] == "test":
                 raise ValueError("测试发送失败，请重新预览并选择测试会话。")
             if not (
@@ -192,9 +221,23 @@ class Actions:
             name = "每日早报"
             recipient = target(payload["target"], plugin._platform())
             parts = await plugin.delivery.preview(recipient)
+        elif source in steam.BOARD_KEYS:
+            mode = steam.BOARD_KEYS[source]
+            name = "Steam " + steam.MODES[mode]
+            raw = await plugin.games.board(mode)
+            parts = await plugin.renderer.render(sources.SOURCE_MAP["steam"], raw)
+        elif source.startswith("steam:"):
+            if not source[6:].isdecimal():
+                raise ValueError("请选择有效的 Steam 游戏。")
+            result = await plugin.games.query(source[6:])
+            game = result["game"]
+            name = game["name"]
+            parts = [{"type": "text", "value": steam.format_game(game, detail=True)}]
         elif source.startswith("src_") and source[4:] in sources.SOURCE_MAP:
             card = sources.SOURCE_MAP[source[4:]]
             name = card.name
+            if card.key == "steam":
+                plugin.games.ensure_enabled()
             if card.key == "game" and not plugin.cfg.src("game").get("rawg_api_key"):
                 raise ValueError("请先在即将发售游戏中配置 RAWG API Key。")
             try:
@@ -281,6 +324,8 @@ class Actions:
         # 请求只能引用本管理员刚刚看到的内容。先消耗令牌，防止双击重复发送。
         self.previews.pop(token)
         source = item["source"]
+        if source == "src_steam" or source.startswith("steam:"):
+            plugin.games.ensure_enabled()
         if item["uid"] and source == "digest":
             await plugin.delivery.retry_digest(item["uid"], umo, item["parts"])
         elif item["uid"]:
@@ -293,6 +338,15 @@ class Actions:
             )
             async with lock:
                 row = await plugin.history.delivery(item["uid"])
+                if (
+                    key == "steam"
+                    and row["source"] in steam.BOARD_KEYS
+                    and plugin.delivery.board_for(umo)
+                    != steam.BOARD_KEYS[row["source"]]
+                ):
+                    raise ValueError(
+                        "此会话的 Steam 榜单已变更，请按当前设置重新预览。"
+                    )
                 if is_rss:
                     data = await plugin.rss.store.read()
                     feed = data.get("feeds", {}).get(source[4:])

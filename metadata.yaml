@@ -1,7 +1,7 @@
 name: astrbot_plugin_feed_hub
 display_name: 每日资讯
-desc: 按会话分组管理资讯与 RSS，支持同步方案、独立定时、合并早报和免打扰。
-version: v1.0.0
+desc: 按会话管理资讯、RSS 和 Steam 国区折扣，支持史低与到价提醒、独立定时、合并早报和免打扰。
+version: v1.1.0
 astrbot_version: ">=4.30.4"
 author: Q-Feng-Q
 repo: https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub
@@ -9,4 +9,4 @@ views:
   - name: settings
     target: plugin_page
     title: 每日资讯
-    description: 按会话管理推送、预览资讯与 RSS，查看近三天运营记录
+    description: 管理群聊与私聊推送，查看游戏折扣、关注价格和近三天运营记录

@@ -35,7 +35,7 @@ function createOrganizer({
       plans = sessions.getPlans(),
       rows = allRows();
     const checked = rows
-      .filter((r) => !session?.selected.size || session.selected.has(r.obj))
+      .filter((r) => (!session?.selected.size && !session?.watched) || session.selected.has(r.obj))
       .map((r) => r.key);
     const match = opts.plan
       ? plans.find((p) => p.key.startsWith('mine:') && p.name === opts.plan)
@@ -52,7 +52,7 @@ function createOrganizer({
       ${!config.push_enabled ? '<p class="warn">主动推送已全局暂停。设置将在恢复后生效。</p>' : ''}
       ${
         single
-          ? `<section class="drawer-summary"><label class="switch"><input role="switch" type="checkbox" id="drawerEnabled" ${session.selected.size && !session.paused ? 'checked' : ''}>开启该会话推送</label>
+          ? `<section class="drawer-summary"><label class="switch"><input role="switch" type="checkbox" id="drawerEnabled" ${(session.selected.size || session.watched) && !session.paused ? 'checked' : ''}>开启该会话推送</label>
       <div class="slot"><label for="drawerPlan">推送方案</label><select id="drawerPlan">
         <option value="">自选资讯</option>
         ${plans
@@ -75,6 +75,12 @@ function createOrganizer({
       <div id="drawerChoices" class="chip-grid">${rows.map((r) => `<label title="${esc(r.name)}"><input type="checkbox" value="${esc(r.key)}" ${checked.includes(r.key) ? 'checked' : ''}>${esc(r.name)}${!r.obj.enabled ? '<small>已关</small>' : ''}</label>`).join('')}</div></details></section>`
           : ''
       }
+      <section id="steamLine">
+        <div class="slot"><label for="drawerSteam">Steam 折扣榜</label><select id="drawerSteam">
+        ${single ? '' : '<option value="keep">保留各自榜单</option>'}
+        <option value="hot">热门折扣</option><option value="low">史低（含新史低）</option><option value="new">仅新史低</option></select></div>
+        <p>只影响已订阅的 Steam 折扣榜。关注的游戏会按各自条件单独提醒。</p>
+      </section>
       <section>
         <h3>推送时间</h3>
         <div class="slot"><label for="drawerMode">发送方式</label>
@@ -98,6 +104,8 @@ function createOrganizer({
       sync = $('drawerSync'),
       mode = $('drawerMode'),
       quiet = $('quietMode');
+    const board = $('drawerSteam');
+    board.value = single ? opts.steam || 'hot' : 'keep';
     mode.value = single ? opts.mode || 'default' : 'keep';
     quiet.value = single ? q?.action || 'off' : 'keep';
     const current = () => plans.find((p) => p.key === plan?.value);
@@ -122,14 +130,16 @@ function createOrganizer({
         const count = selected('drawerChoices').length;
         $('syncLine').hidden = !plan.value.startsWith('mine:');
         $('drawerChoiceCount').textContent = '选择资讯 · ' + count + ' / ' + rows.length;
-        if (!count) warning = '请至少选一个资讯来源。';
+        $('steamLine').hidden = !selected('drawerChoices').includes('src_steam');
+        if (!count && session.watched) message = '仅保留已关注的 ' + session.watched + ' 款游戏。';
+        else if (!count) warning = '请至少选一个资讯来源。';
         else if (linked()) message = '方案更新时，仅同步资讯来源，保留该会话的时间和开关。';
         else if (opts.plan) message = '保存后将解除与「' + opts.plan + '」的同步。';
         else if (!$('drawerEnabled').checked) message = '会话保持关闭，设置会保留。';
         else if (plan.value.startsWith('mine:'))
           message = '仅复制一次。开启同步后才会跟随方案更新。';
-      } else if (mode.value === 'keep' && quiet.value === 'keep')
-        message = '选择需要更改的时间或免打扰设置。';
+      } else if (mode.value === 'keep' && quiet.value === 'keep' && board.value === 'keep')
+        message = '可批量更改时间、免打扰或 Steam 榜单。';
       if (timed && !$('drawerTime').value) warning = '请选择推送时间。';
       if (
         muted &&
@@ -139,7 +149,8 @@ function createOrganizer({
       )
         warning = '请选择不同的免打扰开始和结束时间。';
       $('saveDrawer').disabled =
-        !!warning || (!single && mode.value === 'keep' && quiet.value === 'keep');
+        !!warning ||
+        (!single && mode.value === 'keep' && quiet.value === 'keep' && board.value === 'keep');
       hint('drawerHint', warning || message, !!warning);
     }
     if (single) {
@@ -176,6 +187,7 @@ function createOrganizer({
     for (const el of $('drawerBody').querySelectorAll('input[type=time]')) el.oninput = draw;
     $('saveDrawer').onclick = () => {
       const options = {};
+      if (board.value !== 'keep' && !$('steamLine').hidden) options.steam = board.value;
       if (mode.value !== 'keep') {
         options.mode = mode.value;
         if (mode.value !== 'default') options.time = $('drawerTime').value;
@@ -193,6 +205,7 @@ function createOrganizer({
         // 给尚未订阅的会话只改分组或时间，保留未订阅状态和首次开启时默认全选的行为。
         if (
           !session.selected.size &&
+          !session.watched &&
           !payload.enabled &&
           !options.plan &&
           payload.items.length === rows.length
@@ -207,7 +220,7 @@ function createOrganizer({
         payload,
         single
           ? '已保存「' + sessions.caption(id) + '」的推送设置。'
-          : '已更新 ' + ids.length + ' 个会话的时间设置。',
+          : '已更新 ' + ids.length + ' 个会话的推送设置。',
         () => {
           sessions.clearPicks();
           drawer.close();
@@ -344,7 +357,7 @@ function createOrganizer({
       const data = await post({ action: 'export', revision: getState().revision });
       if (!current(n)) return;
       const file = JSON.stringify(data);
-      archiveBody.innerHTML = `<p>备份含会话 ID、订阅地址、分组和推送规则，请妥善保存。</p>
+      archiveBody.innerHTML = `<p>备份含会话 ID、游戏关注、订阅地址、分组和推送规则，请妥善保存。</p>
         <p>不包含 API 密钥、历史记录、已发送标记或待发送队列。已识别的私密订阅地址将在恢复时沿用当前同名订阅。</p>
         <details class="archive-copy"><summary>下载受限时，展开复制 JSON</summary><textarea readonly rows="7" aria-label="备份内容" id="backupJSON"></textarea><button id="copyBackup">选中并复制</button></details>`;
       $('backupJSON').value = file;
@@ -446,6 +459,7 @@ function createOrganizer({
           ['主动推送', status(config.push_enabled), status(report.push)],
           ['已开启会话', count, report.active],
           ['RSS 订阅', feeds.length, report.feeds],
+          ['游戏关注', Object.values(ui.watches || {}).flat().length, report.watches],
           ['分组', ui.groups?.length || 0, report.groups],
           ['我的方案', ui.plans.length, report.plans],
         ]
