@@ -41,7 +41,7 @@ from .dailyhub.summarizer import DEFAULT_RSS_URL, AiDaily
     "Q-Feng-Q",
     "60s新闻 / AI日报 / Epic / IT资讯 / 金价 / 抖音 / 小红书 / B站 / 微博 / 今日番剧 / "
     "即将发售游戏 / Steam 折扣与史低提醒，支持会话分组、定时推送和合并早报。",
-    "v1.1.0",
+    "v1.2.0",
     "https://github.com/Q-Feng-Q/astrbot_plugin_feed_hub",
 )
 class FeedHub(Star):
@@ -166,7 +166,7 @@ class FeedHub(Star):
 
     def _make_llm_ask(self):
         """构造 AI 总结用的 llm_ask（留空配置=默认模型，否则用指定 provider）。无可用则返回 None。"""
-        pid = self._src_cfg("ai").get("llm_provider_id", "") or ""
+        pid = str(self._src_cfg("ai").get("llm_provider_id") or "").strip()
         provider = (
             self.context.get_provider_by_id(pid)
             if pid
@@ -817,7 +817,7 @@ class FeedHub(Star):
             return "主动推送已暂停"
         if not self.delivery.eligible(source.key):
             return "仅手动"
-        if source.key == "game" and not self.cfg.src("game").get("rawg_api_key"):
+        if source.key == "game" and not self.cfg.rawg_key:
             return "缺少密钥"
         rule = self.delivery.rules.get(umo, {})
         if rule.get("time"):

@@ -8,6 +8,7 @@
     <script defer src="./sessions.js"></script>
     <script defer src="./history.js"></script>
     <script defer src="./schedule.js"></script>
+    <script defer src="./setup.js"></script>
     <script defer src="./management.js"></script>
     <script defer src="./organize.js"></script>
     <script defer src="./games.js"></script>
@@ -41,6 +42,13 @@
       <div id="notice" role="status" hidden></div>
       <section id="workspace" hidden>
         <div id="overview" aria-label="运行概览"></div>
+        <section id="setupAlerts" aria-labelledby="setupHeading" hidden>
+          <div class="setup-heading">
+            <span aria-hidden="true">!</span>
+            <h2 id="setupHeading">配置提醒</h2>
+          </div>
+          <div id="setupLinks" aria-live="polite"></div>
+        </section>
         <nav aria-label="管理栏目">
           <button data-tab="targets" aria-pressed="true">推送管理</button>
           <button data-tab="sources">资讯源</button>
@@ -219,6 +227,7 @@
           <button id="clearSessionSources">清空选择</button>
         </div>
       </div>
+      <div id="sessionSetup" class="selection-setup" hidden></div>
       <div id="sessionOptions"></div>
       <p id="sessionHint">勾选的来源按各自的开关和计划发送。仅手动的来源不会定时发送。</p>
       <div class="slot session-footer">
@@ -226,6 +235,18 @@
         <button id="saveAsPlan">另存为方案</button
         ><button id="applySession" class="primary">应用到会话</button>
       </div>
+    </dialog>
+    <dialog id="setupEditor" aria-labelledby="setupTitle" aria-describedby="setupScope">
+      <form id="setupForm">
+        <h2 id="setupTitle"></h2>
+        <p id="setupScope">配置对所有会话生效。保存后会返回当前选择，勾选的资讯仍需单独应用。</p>
+        <div id="setupFields"></div>
+        <p id="setupError" role="alert" class="warn" hidden></p>
+        <div class="actions">
+          <button id="setupCancel" type="button">取消</button>
+          <button id="setupSave" class="primary" type="submit">保存配置并返回</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="rules" aria-labelledby="rulesTitle">
       <div class="heading">

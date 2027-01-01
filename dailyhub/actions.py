@@ -132,7 +132,7 @@ class Actions:
                 not cron and not opts.get("time")
             ):
                 reason = "仅手动"
-            elif key == "game" and not plugin.cfg.src(key).get("rawg_api_key"):
+            elif key == "game" and not plugin.cfg.rawg_key:
                 reason = "缺少密钥"
             if not reason:
                 try:
@@ -238,7 +238,7 @@ class Actions:
             name = card.name
             if card.key == "steam":
                 plugin.games.ensure_enabled()
-            if card.key == "game" and not plugin.cfg.src("game").get("rawg_api_key"):
+            if card.key == "game" and not plugin.cfg.rawg_key:
                 raise ValueError("请先在即将发售游戏中配置 RAWG API Key。")
             try:
                 async with plugin.scheduler._tracked_fetch(card, "preview") as (

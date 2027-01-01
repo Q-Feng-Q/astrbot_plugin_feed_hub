@@ -100,6 +100,262 @@ const go = async (tab) => {
   await settle();
 };
 const count = async () => (await ask({ action: 'sends' })).data.count;
+
+async function testSetup() {
+  const index = (key) => state.sources.findIndex((s) => s.key === key);
+  const row = (key) => `article[data-index="${index(key)}"]`;
+  const open = (key) => {
+    const toggle = `[data-expand="${index(key)}"]`;
+    if ($(toggle).getAttribute('aria-expanded') === 'false') click(toggle);
+  };
+  const jump = (field, root = '#setupLinks') => `${root} [data-setup-key="${field}"]`;
+  const key = 'rawg_api_key';
+  const rawg = '[data-fold="src_game"] input[type=password]';
+  const saved = () => {
+    assert.equal(state.config.src_game.rawg_api_key, null);
+    assert.ok(!$(jump(key)));
+    assert.ok(!d.documentElement.outerHTML.includes('demo-rawg-key'));
+  };
+  const remove = async () => {
+    await go('sources');
+    open('game');
+    click('[data-fold=src_game] [data-clear]');
+    await go('targets');
+    assert.equal(state.config.src_game.rawg_api_key, '');
+    assert.ok($(jump(key)));
+  };
+
+  await go('sources');
+  saved();
+  assert.ok($('#setupAlerts').hidden);
+  assert.ok(!$(jump('targets', row('steam'))));
+  assert.ok(!$(jump('targets', row('game'))));
+  open('epic');
+  const drops = all(row('epic') + ' [data-drop]').length;
+  for (let i = 0; i < drops; i++) click(row('epic') + ' [data-drop]');
+  click(jump('targets', row('epic')));
+  await settle();
+  assert.ok($('#picker').open);
+  assert.equal(d.activeElement, $('#find'));
+  click('#close');
+  open('game');
+  assert.equal($(rawg).value, '');
+  assert.match($(rawg).placeholder, /已配置/);
+  await remove();
+
+  // 已禁用的来源、仅手动的来源及不依赖 RAWG 的 Steam 不应误报。
+  await go('sources');
+  const toggleGame = row('game') + ' .row [role=switch]';
+  click(toggleGame);
+  assert.ok(!$(jump(key)));
+  click(toggleGame);
+  assert.ok($(jump(key)));
+  assert.ok(!$(jump(key, row('steam'))));
+  input('#filter', 'setup');
+  assert.equal($(row('game')).hidden, false);
+  assert.equal($(row('steam')).hidden, true);
+  $('#search').focus();
+  input('#search', 'RAWG');
+  assert.equal(all('article[data-index]:not([hidden])').length, 1);
+  input('#search', '不存在');
+  click(jump(key));
+  await settle();
+  assert.equal($('#search').value, '');
+  assert.equal($('#filter').value, '');
+  assert.equal(d.activeElement, $(rawg));
+  assert.ok($('[data-fold=src_game]').open);
+  assert.ok($(rawg).closest('.needs-config'));
+  assert.ok($(rawg).hasAttribute('aria-describedby'));
+  assert.equal($(rawg).getAttribute('aria-invalid'), 'true');
+  assert.match($('[data-fold=src_game] .setup-external').href, /^https:\/\/rawg\.io\//);
+  click('#health');
+  clickText('#managerBody button', '填写密钥');
+  assert.equal(d.activeElement, $(rawg));
+  const previous = log.filter((x) => x.action === 'preview').length;
+  click('[data-preview="' + index('game') + '"]');
+  await settle();
+  assert.equal(d.activeElement, $(rawg));
+  assert.equal(log.filter((x) => x.action === 'preview').length, previous);
+  input('#filter', 'setup');
+  $(rawg).focus();
+  input(rawg, '  ');
+  assert.ok($(jump(key)));
+  input(rawg, 'demo-rawg-key');
+  assert.ok(!$(jump(key)));
+  assert.ok(!$(rawg).closest('.needs-config'));
+  assert.ok(!$(rawg).hasAttribute('aria-invalid'));
+  assert.ok(!$(row('game')).hidden);
+  assert.ok(!d.documentElement.outerHTML.includes('demo-rawg-key'));
+  $('#search').focus();
+  await settle();
+  assert.ok($(row('game')).hidden);
+  await go('targets');
+  saved();
+  click('#undo');
+  await settle();
+  assert.ok($(jump(key)));
+
+  // 单独补填不应把正在勾选的会话草稿写进去。取消时清理本次输入。
+  const before = state.config.src_game.targets.slice();
+  click('[data-settings="0"]');
+  const choice = '#drawerChoices [value="src_game"]';
+  if (!$(choice).checked) click(choice);
+  click(jump(key, '#drawerSetup'));
+  assert.ok($('#setupEditor').open && $('#sessionDrawer').open);
+  assert.equal(d.activeElement.type, 'password');
+  input('#setupFields input', 'unsubmitted');
+  click('#setupCancel');
+  assert.ok(!$('#setupFields input'));
+  assert.ok($(choice).checked);
+  assert.ok($(jump(key, '#drawerSetup')));
+  click(jump(key, '#drawerSetup'));
+  input('#setupFields input', '   ');
+  click('#setupSave');
+  assert.ok(!$('#setupError').hidden);
+  input('#setupFields input', 'demo-rawg-key');
+  click('#setupSave');
+  await settle();
+  assert.ok(!$('#setupEditor').open && $('#sessionDrawer').open);
+  assert.ok($(choice).checked);
+  assert.ok($('#drawerSetup').hidden);
+  assert.deepEqual(state.config.src_game.targets, before);
+  saved();
+  click('#closeDrawer');
+  await go('sources');
+  open('game');
+  assert.equal($(rawg).value, '');
+  input(rawg, '    ');
+  await go('targets');
+  saved();
+  console.log(
+    'Setup alerts, targets, exact field navigation, secret masking, filters and draft preservation ok',
+  );
+
+  await go('sources');
+  const output = (name) =>
+    '#' + all(row(name) + ' .field label').find((el) => el.textContent === '输出形式').htmlFor;
+  for (const name of ['douyin', 'weibo']) {
+    open(name);
+    click(row(name) + ' input[aria-label="链接转短链"]');
+    assert.ok(!$(jump('shortlink_api_base', row(name))));
+    input(output(name), '图文');
+    assert.ok($(jump('shortlink_api_base', row(name))));
+  }
+  const shlink = jump('shortlink_api_base');
+  assert.equal(all(shlink).length, 1);
+  assert.match($(shlink).title, /抖音/);
+  assert.match($(shlink).title, /微博/);
+  click(shlink);
+  await settle();
+  assert.ok($('[data-fold=short]').open);
+  const base = '[data-fold=short] input[type=text]';
+  assert.equal(d.activeElement, $(base));
+  assert.equal(all('[data-fold=short] .needs-config').length, 1);
+  click('[data-fold=short] [data-clear]');
+  assert.equal(all('[data-fold=short] .needs-config').length, 2);
+  input(base, 'bad-address');
+  assert.match($(shlink).textContent, /地址有误/);
+  input(base, 'https://links.invalid');
+  assert.ok(!$(shlink));
+  click(jump('shortlink_api_key'));
+  await settle();
+  const secret = '[data-fold=short] input[type=password]';
+  assert.equal(d.activeElement, $(secret));
+  input(secret, 'demo-shortlink-key');
+  await go('sources');
+  assert.ok(!d.documentElement.outerHTML.includes('demo-shortlink-key'));
+  assert.equal(state.config.shortlink_api_key, null);
+  assert.ok(!$(jump('shortlink_api_key')));
+
+  open('ai');
+  click(row('ai') + ' [aria-label="附带 LLM 总结"]');
+  const model = jump('llm_provider_id');
+  assert.match($(model).textContent, /默认模型/);
+  click(model);
+  await settle();
+  const provider = 'input[list=providers]';
+  assert.equal(d.activeElement, $(provider));
+  input(provider, 'old-missing');
+  assert.match($(model).textContent, /指定的模型/);
+  input(provider, '日报测试模型');
+  assert.ok(!$(model));
+  input(provider, '');
+  await go('targets');
+  click('[data-edit-session="0"]');
+  const ai = '[data-source-choice="' + index('ai') + '"]';
+  if (!$(ai).checked) click(ai);
+  assert.ok(!$('#sessionSetup').hidden);
+  click(jump('llm_provider_id', '#sessionSetup'));
+  assert.equal($('#setupFields select').value, '日报测试模型');
+  click('#setupSave');
+  await settle();
+  assert.equal(state.config.src_ai.llm_provider_id, '日报测试模型');
+  assert.ok($('#sessionEditor').open && $(ai).checked);
+  assert.ok($('#sessionSetup').hidden);
+  click('#closeSession');
+  assert.ok($('#setupAlerts').hidden);
+  assert.equal(await count(), 0);
+  console.log(
+    'Shlink shared configuration, output mode, model status and session quick settings ok',
+  );
+
+  await go('sources');
+  open('epic');
+  const schedule = row('epic') + ' .schedule select';
+  const clock = row('epic') + ' .schedule input[type=time]';
+  input(schedule, 'off');
+  assert.ok(!$(jump('targets', row('epic'))));
+  input(schedule, 'daily');
+  input(clock, '');
+  click(jump('schedule'));
+  assert.equal(d.activeElement, $(clock));
+  assert.ok($(clock).hasAttribute('aria-describedby'));
+  input(clock, '09:45');
+  assert.ok(!$(jump('schedule')));
+  assert.ok($(jump('targets', row('epic'))));
+
+  await go('feeds');
+  if ($('[data-expand="0"]').getAttribute('aria-expanded') === 'false') click('[data-expand="0"]');
+  const feedField = (label) =>
+    '#' + all('[data-index="0"] .field label').find((el) => el.textContent === label).htmlFor;
+  const address = feedField('RSS / Atom 地址'),
+    name = feedField('订阅名称');
+  const original = $(address).value;
+  const oldName = $(name).value;
+  input(address, 'https:///bad-address');
+  assert.ok($(jump('url')));
+  input('#filter', 'setup');
+  click(jump('url', '[data-index="0"]'));
+  assert.equal($('#filter').value, 'setup');
+  assert.equal(d.activeElement, $(address));
+  input(address, original);
+  input(name, ' ');
+  click(jump('name'));
+  assert.equal(d.activeElement, $(name));
+  input(name, oldName);
+  assert.ok(!$(jump('url')));
+  assert.ok(!$(jump('name')));
+
+  await go('settings');
+  const hosts = '[data-fold=api] textarea';
+  const root = '[data-fold=api] input[type=text]';
+  input(root, '');
+  assert.ok(!$(jump('api_base_url')));
+  input(root, 'ftp://wrong');
+  click(jump('api_base_url'));
+  assert.ok($('[data-fold=api]').open);
+  assert.equal(d.activeElement, $(root));
+  input(root, 'https://news.invalid');
+  input(hosts, 'https://valid.invalid\nbad');
+  click(jump('api_fallback_hosts'));
+  assert.equal(d.activeElement, $(hosts));
+  input(hosts, 'https://valid.invalid');
+  assert.ok($('#setupAlerts').hidden);
+  await go('targets');
+  assert.equal(await count(), 0);
+  console.log('Manual-only plans, missing time, RSS filters, endpoint defaults and corrections ok');
+}
+
 async function run() {
   w.eval(
     all('script[src]')
@@ -458,6 +714,7 @@ async function run() {
   console.log(
     'Steam rankings, history, versions, game-only groups, batch watches, private chats, threshold, change, remove, undo ok',
   );
+  await testSetup();
   console.log('Passed UI workflow. Requests', log.length, 'errors', errors.length);
 }
 run()

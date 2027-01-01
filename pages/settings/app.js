@@ -39,6 +39,16 @@ const storedSecrets = new WeakSet();
 const manualInputs = new WeakMap();
 let messageTimer;
 const schedules = createScheduleEditor({ bind, esc });
+const setup = createSetupGuide({
+  $,
+  esc,
+  getState: () => state,
+  allRows,
+  normalize,
+  schedules,
+  navigate: (issue) => focusSetting(issue.obj, issue.field),
+  saveSettings: saveSetup,
+});
 function notice(message = '', error = false) {
   clearTimeout(messageTimer);
   if (message && !error) messageTimer = setTimeout(() => notice(), 4200);
@@ -51,17 +61,21 @@ function saveStatus(label, retry = false) {
   $('save').disabled = !retry;
   $('save').classList.toggle('warn', retry);
 }
-function changed() {
+function changed({ redrawing = false } = {}) {
   dirty = true;
   editSequence++;
   $('undo').hidden = true;
   clearTimeout(autosaveTimer);
   saveStatus('待自动保存…');
   notice();
-  summary();
+  if (!redrawing) {
+    summary();
+    paintSetup();
+  }
   autosaveTimer = setTimeout(flush, 650);
 }
 function summary() {
+  setup.refresh();
   manager.stats();
   if (tab === 'games') {
     $('summary').textContent = 'Steam 国区 · 人民币价格';
@@ -126,7 +140,7 @@ function field(obj, key, label, spec = {}, hint = '', wide = false) {
     const bounds = spec.slider || { min: 1, max: 100 };
     const limit = type === 'int' ? `min="${bounds.min}" max="${bounds.max}" step="1" required` : '';
     const placeholder = value === null ? '已配置，留空保留原值' : '';
-    control = `<input ${ref} type="${inputType}" value="${esc(value)}" ${limit} placeholder="${placeholder}" autocomplete="off" ${key === 'group_platform' ? 'list="adapters"' : key === 'llm_provider_id' ? 'list="providers"' : ''}>`;
+    control = `<input ${ref} type="${inputType}" value="${isSecret ? '' : esc(value)}" ${limit} placeholder="${placeholder}" autocomplete="off" ${key === 'group_platform' ? 'list="adapters"' : key === 'llm_provider_id' ? 'list="providers"' : ''}>`;
   }
   if (key === 'group_platform')
     control +=
@@ -138,6 +152,7 @@ function field(obj, key, label, spec = {}, hint = '', wide = false) {
       '<datalist id="providers">' +
       state.providers.map((id) => '<option value="' + esc(id) + '"></option>').join('') +
       '</datalist>';
+  if (key === 'rawg_api_key') control += setup.rawgLink;
   const button = isSecret
     ? `<button data-clear="${id}" ${value === null ? '' : 'hidden'}>清除密钥</button>`
     : '';
@@ -197,12 +212,14 @@ function sourceDetail(s, opts) {
         entry.description,
         entry,
         key === 'llm_provider_id'
-          ? '留空使用默认模型。'
+          ? '留空使用 AstrBot 默认对话模型，也可从列表中另选。'
           : key === 'rawg_api_key'
-            ? '仅查询即将发售的游戏需要此密钥。Steam 查价、史低和关注可直接使用「游戏折扣」。'
+            ? 'Steam 查价、史低和关注无需密钥，可直接使用「游戏折扣」。'
             : s.key === 'steam'
               ? entry.hint || ''
-              : '',
+              : key === 'shorten_link'
+                ? '仅在文字或图文模式下生效，未设置短链服务时保留原链接。'
+                : '',
       ),
     );
   }
@@ -250,7 +267,7 @@ function renderList() {
   $('controls').innerHTML =
     `<div class="tools">
     <input id="search" type="search" placeholder="搜索名称或会话" aria-label="搜索" value="${esc(query)}">
-    <select id="filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已关闭</option><option value="empty">未设会话</option></select>
+    <select id="filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已关闭</option><option value="setup">待配置</option><option value="empty">未设会话</option></select>
     <div class="actions">${rss ? toggle(cfg, 'rss_enabled', 'RSS 轮询') + '<button id="add">＋ 添加订阅</button>' : toggle(cfg, 'push_enabled', '主动推送')}</div>
   </div>` +
     (rss
@@ -286,13 +303,13 @@ function renderList() {
         <span><strong>${esc(name)}</strong><small>${esc(note)}</small></span></span>
         <span class="plan ${plan === '抓取失败' ? 'warn' : ''}">${esc(plan)}${last ? '<small>' + esc(last) + '</small>' : ''}</span><span class="count ${obj.targets.length ? '' : 'none'}">${obj.targets.length ? obj.targets.length + ' 个会话' : '未设会话'}</span>
         <span class="chevron">⌄</span></button><button data-preview="${i}" class="preview-button" aria-label="预览${esc(name)}">预览</button>${toggle(obj, 'enabled', '启用' + name, true)}</div>
+      <div class="setup-inline" data-row-setup hidden></div>
       ${open ? '<div class="detail"><div class="grid">' + (rss ? rssDetail(obj, i) : sourceDetail(s, obj)) + '</div></div>' : ''}
     </article>`;
       })
       .join('') +
     `<div id="empty" class="box empty"><h2>${items.length ? '没有匹配的来源' : '还没有 RSS 订阅'}</h2>
     <p>${items.length ? '试试其他名称或筛选条件。' : '点击“添加订阅”，填入订阅地址并指定接收会话。'}</p></div>`;
-  filterList();
 }
 function filterList() {
   let visible = 0;
@@ -300,11 +317,13 @@ function filterList() {
     tab === 'sources'
       ? allRows().slice(0, state.sources.length)
       : allRows().slice(state.sources.length);
-  for (const article of document.querySelectorAll('article')) {
+  setup.paintRows(rows);
+  for (const article of $('content').querySelectorAll('article[data-index]')) {
     const { obj, name, s } = rows[article.dataset.index];
     const matches = [
       name,
       s?.command,
+      ...setup.forRow(obj).map((i) => i.title),
       s?.key === 'steam' ? '游戏折扣 史低 平史低 新史低 关注游戏 冬促 夏促 Steam查价' : '',
       ...obj.targets,
       ...obj.targets.map((t) => sessions.caption(normalize(t))),
@@ -312,9 +331,18 @@ function filterList() {
       .join(' ')
       .toLowerCase()
       .includes(query.toLowerCase());
+    // 填写中的字段即使已解除提醒，也等焦点离开后再按筛选条件收起。
+    const editing =
+      article.contains(document.activeElement) &&
+      document.activeElement.matches('input:not([type=checkbox]),textarea');
     article.hidden =
-      !matches ||
-      (filter === 'empty' ? obj.targets.length > 0 : filter && (filter === 'on') !== obj.enabled);
+      !editing &&
+      (!matches ||
+        (filter === 'setup'
+          ? !setup.forRow(obj).length
+          : filter === 'empty'
+            ? obj.targets.length > 0
+            : filter && (filter === 'on') !== obj.enabled));
     if (!article.hidden) visible++;
   }
   $('empty').hidden = visible > 0;
@@ -340,6 +368,8 @@ function settingsPage() {
             daily_push_time: '按服务器时间发送，三个每日源依次错开一分钟。留空仅手动获取。',
             shortlink_valid_days: '设为 0 表示永久有效。',
             group_platform: '只填群号时使用。留空自动匹配唯一的 QQ 平台。',
+            shortlink_api_base: '填写 Shlink 服务根地址，例如 https://s.example.com。',
+            shortlink_api_key: '使用同一 Shlink 服务的 API Key，只影响已开启短链的来源。',
           }[k],
           k === 'api_fallback_hosts',
         ),
@@ -392,6 +422,7 @@ const sessions = createSessionPanel({
   allRows,
   normalize,
   dailyPlan,
+  setup,
   quick,
   notice,
   preferences: () => state.ui,
@@ -419,7 +450,8 @@ const manager = createManager({
   addFeed,
   removeFeed,
   historyPanel,
-  openGroup: (key) => openedGroups.add(key),
+  setup,
+  focusSetting,
 });
 const games = createGamesPanel({
   $,
@@ -435,6 +467,7 @@ const games = createGamesPanel({
   post: (payload) => request('apiPost', payload),
 });
 const organizer = createOrganizer({
+  setup,
   $,
   esc,
   sessions,
@@ -493,6 +526,46 @@ function render() {
   else if (tab === 'history') historyPanel.render();
   else if (tab === 'games') games.render();
   else renderList();
+  for (const input of $('content').querySelectorAll('input[type=password][data-ref]')) {
+    const { obj, key } = bindings[input.dataset.ref];
+    input.value = obj[key] || '';
+  }
+  paintSetup();
+}
+function paintSetup() {
+  if (tab === 'sources' || tab === 'feeds') filterList();
+  for (const field of $('content').querySelectorAll('.field')) {
+    const control =
+      field.querySelector('.schedule input[data-ref]') || field.querySelector('[data-ref]');
+    if (!control) continue;
+    const ref = control.dataset.ref;
+    const binding = bindings[ref];
+    if (!binding) continue;
+    const issue = setup.issueFor(binding.obj, binding.key);
+    let help = field.querySelector('.setup-hint');
+    field.classList.toggle('needs-config', !!issue);
+    if (issue) {
+      if (!help) {
+        help = document.createElement('small');
+        help.className = 'setup-hint';
+        help.id = 'setupHint' + ref;
+        field.append(help);
+      }
+      help.textContent =
+        binding.key === 'rawg_api_key'
+          ? '缺少密钥，暂时无法获取发售日历。'
+          : binding.key === 'shortlink_api_key' && issue.fields.length > 1
+            ? '还需填写 API Key。'
+            : issue.title + '。' + issue.detail;
+      control.setAttribute('aria-describedby', help.id);
+      if (issue.kind === 'required' || issue.kind === 'routing')
+        control.setAttribute('aria-invalid', 'true');
+    } else if (help) {
+      help.remove();
+      control.removeAttribute('aria-describedby');
+      control.removeAttribute('aria-invalid');
+    }
+  }
 }
 
 async function request(method, body = {}) {
@@ -504,7 +577,8 @@ async function request(method, body = {}) {
 function normalize(t) {
   t = String(t).trim();
   const platform =
-    state.config.group_platform.trim() || (state.platforms.length === 1 ? state.platforms[0] : '');
+    (state.config.group_platform || '').trim() ||
+    (state.platforms.length === 1 ? state.platforms[0] : '');
   return platform && /^[1-9]\d*$/.test(t) ? platform + ':GroupMessage:' + t : t;
 }
 const ruleFields = [
@@ -558,7 +632,7 @@ $('applyRules').onclick = () => {
   ruleDraft.feed.targets = [...new Set(ruleDraft.feed.targets.map(normalize))];
   ruleDraft.feed.filters = ruleDraft.filters;
   $('rules').close();
-  changed();
+  changed({ redrawing: true });
   render();
 };
 function showUndo(result, session = false) {
@@ -602,7 +676,16 @@ function reconcile(data, submitted, refs) {
   }
   syncValues(state.config, submitted.config, data.config);
   refs.forEach((feed, i) => syncValues(feed, submitted.feeds[i], data.feeds[i]));
-  for (const key of ['revision', 'ui', 'pending', 'feed_status']) state[key] = data[key];
+  for (const key of [
+    'revision',
+    'ui',
+    'pending',
+    'feed_status',
+    'providers',
+    'provider_status',
+    'platforms',
+  ])
+    state[key] = data[key];
   for (const field of document.querySelectorAll('input[type=password][data-ref]')) {
     const { obj, key } = bindings[field.dataset.ref];
     const clear = field.closest('.field').querySelector('[data-clear]');
@@ -614,6 +697,32 @@ function reconcile(data, submitted, refs) {
   }
   refreshChips();
 }
+// 单独保存会话弹窗里补填的配置。只在后端接受后更新主界面，保留原有配置对象供会话草稿引用。
+async function persistSettings(section, patch) {
+  const before = copy({ config: state.config, feeds: state.feeds });
+  const refs = [...state.feeds];
+  const config = patch ? copy(before.config) : before.config;
+  if (patch) Object.assign(section ? config[section] : config, patch);
+  const result = await request('apiPost', {
+    action: 'save',
+    revision: state.revision,
+    config,
+    feeds: before.feeds,
+  });
+  checkSnapshot(result);
+  reconcile(result, before, refs);
+  return result;
+}
+async function saveSetup(section, patch) {
+  if (busy || !(await flush())) throw new Error($('notice').textContent || '请先保存当前修改。');
+  const result = await persistSettings(section, patch);
+  showUndo(result);
+  saveStatus('已保存配置');
+  summary();
+  paintSetup();
+  if (tab === 'targets') sessions.drawList();
+  notice('已保存配置。会话内的选择仍需单独应用。');
+}
 async function saveOnce() {
   const seq = editSequence;
   saveStatus('正在保存…');
@@ -624,22 +733,14 @@ async function saveOnce() {
     }
     if (schedules.missing(state.config, 'hot_push_cron'))
       throw new Error('请补全实时资讯默认计划。');
-    const submitted = copy({
-      action: 'save',
-      revision: state.revision,
-      config: state.config,
-      feeds: state.feeds,
-    });
-    const refs = [...state.feeds];
-    const result = await request('apiPost', submitted);
-    checkSnapshot(result);
-    reconcile(result, submitted, refs);
+    const result = await persistSettings();
     if (editSequence === seq) {
       dirty = false;
       showUndo(result);
       saveStatus('已自动保存');
       notice();
       summary();
+      paintSetup();
       if (tab === 'targets') sessions.drawList();
     }
     return true;
@@ -736,6 +837,7 @@ async function openPicker(ref) {
   const current = (picker = { binding, added: new Set(binding.obj.targets.map(normalize)) });
   $('find').value = '';
   $('picker').showModal();
+  $('find').focus();
   const choices = new Map();
   for (const value of current.added) choices.set(value, '');
   for (const item of sessions.list()) if (!/^\d+$/.test(item.id)) choices.set(item.id, '');
@@ -782,7 +884,7 @@ $('apply').onclick = () => {
     return;
   }
   if (done) return done();
-  changed();
+  changed({ redrawing: true });
   render();
 };
 function item(index) {
@@ -812,7 +914,7 @@ function handleInput({ target: el }) {
   if (key === 'schedule' || key === 'hot_push_cron') {
     if (!schedules.update(el, binding)) return;
     if (type === 'mode') {
-      changed();
+      changed({ redrawing: true });
       render();
       return;
     }
@@ -824,9 +926,9 @@ function handleInput({ target: el }) {
     obj[key] = lines(el.value);
   } else if (type === 'int') obj[key] = el.value === '' ? null : Number(el.value);
   else if (type === 'bool') obj[key] = el.checked;
-  else if (key.endsWith('_api_key') && !el.value && storedSecrets.has(obj)) obj[key] = null;
+  else if (key.endsWith('_api_key') && !el.value.trim() && storedSecrets.has(obj)) obj[key] = null;
   else obj[key] = el.value;
-  changed();
+  changed({ redrawing: type === 'bool' });
   const article = el.closest('article');
   if (article) {
     if (key === 'schedule')
@@ -840,7 +942,16 @@ function handleInput({ target: el }) {
   }
 }
 $('workspace').addEventListener('input', handleInput);
-$('workspace').addEventListener('focusout', ({ target }) => {
+$('workspace').addEventListener('focusout', ({ target, relatedTarget }) => {
+  if (
+    (filter === 'setup' || query) &&
+    target.closest('article') &&
+    !target.closest('article').contains(relatedTarget)
+  ) {
+    queueMicrotask(() => {
+      if (target.isConnected && (tab === 'sources' || tab === 'feeds')) filterList();
+    });
+  }
   if (target.type === 'password' && target.dataset.ref !== undefined) {
     const binding = bindings[target.dataset.ref];
     if (binding?.obj[binding.key] === null) {
@@ -849,6 +960,41 @@ $('workspace').addEventListener('focusout', ({ target }) => {
     }
   }
 });
+// 缺项入口按实际绑定对象定位，避免密钥前的开关或第一个输入框抢走焦点。
+function focusSetting(obj, key) {
+  if (busy) return;
+  const global = obj === state.config;
+  const page = global ? 'settings' : state.feeds.includes(obj) ? 'feeds' : 'sources';
+  // 定位不会额外提交未填完的表单。同页可见时保留「待配置」筛选和搜索词。
+  if (page !== tab) go(page, global ? null : obj);
+  else if (!global) {
+    const visible = [...$('content').querySelectorAll('article[data-index]:not([hidden])')].some(
+      (card) => item(card.dataset.index) === obj,
+    );
+    if (!visible) go(page, obj);
+    else if (!expanded.has(obj)) {
+      expanded.add(obj);
+      render();
+    }
+  }
+  const matches = (b) => b.obj === obj && b.key === key;
+  let ref = bindings.findIndex((b) => matches(b) && ['clock', 'cron'].includes(b.type));
+  if (ref < 0) ref = bindings.findIndex(matches);
+  if (ref < 0) return;
+  const attr = key === 'targets' ? 'data-pick' : 'data-ref';
+  const input = $('content').querySelector('[' + attr + '="' + ref + '"]');
+  if (!input) return;
+  for (let parent = input.parentElement; parent; parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS') {
+      parent.open = true;
+      if (parent.dataset.fold) openedGroups.add(parent.dataset.fold);
+    }
+  }
+  const area = input.closest('.field,.switch') || input;
+  area.scrollIntoView?.({ block: 'center' });
+  input.focus({ preventScroll: true });
+  if (key === 'targets') openPicker(ref);
+}
 function go(next, focus) {
   if (tab !== next) sessions.clearPicks();
   tab = next;
@@ -865,7 +1011,7 @@ function go(next, focus) {
 }
 function addFeed(obj) {
   state.feeds.unshift(obj);
-  changed();
+  changed({ redrawing: true });
   go('feeds', obj);
   flush();
 }
@@ -874,7 +1020,7 @@ function removeFeed(obj) {
   if (index < 0) return;
   expanded.delete(obj);
   state.feeds.splice(index, 1);
-  changed();
+  changed({ redrawing: true });
   render();
   flush();
 }
@@ -903,13 +1049,13 @@ $('workspace').addEventListener('click', (event) => {
     }
     obj.targets = [...new Set([...obj.targets.map(normalize), ...ids])];
     manualInputs.delete(obj);
-    changed();
+    changed({ redrawing: true });
     render();
   } else if (d.drop !== undefined) {
     const [ref, i] = d.drop.split(',');
     const obj = bindings[ref].obj;
     obj.targets.splice(Number(i), 1);
-    changed();
+    changed({ redrawing: true });
     render();
   } else if (d.expand !== undefined) {
     const obj = item(d.expand);
@@ -925,13 +1071,13 @@ $('workspace').addEventListener('click', (event) => {
     const { obj, key } = bindings[d.clear];
     storedSecrets.delete(obj);
     obj[key] = '';
-    changed();
+    changed({ redrawing: true });
     render();
   } else if (d.reset) {
     const [i, j] = d.reset.split(',');
     const overrides = state.feeds[i].filters;
     delete overrides[Object.keys(overrides)[j]];
-    changed();
+    changed({ redrawing: true });
     render();
   } else if (b.id === 'add') manager.addRSS();
   else if (d.remove !== undefined) manager.deleteRSS(state.feeds[d.remove]);

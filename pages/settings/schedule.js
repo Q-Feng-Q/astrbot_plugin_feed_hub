@@ -23,7 +23,11 @@ function createScheduleEditor({ bind, esc }) {
   ];
   function parse(value, global = false) {
     value = (value || '').trim();
-    if (!value || value === 'off') return { mode: !value && !global ? 'inherit' : 'off' };
+    if (
+      !value ||
+      ['off', 'none', 'no', '关', '关闭', '禁用', '停', '-', '无'].includes(value.toLowerCase())
+    )
+      return { mode: !value && !global ? 'inherit' : 'off' };
     const interval = intervals.find(([cron]) => cron === value);
     if (interval) return { mode: 'interval', label: interval[1] };
     const m = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7](?:,[0-7])*)$/.exec(value);
@@ -131,7 +135,7 @@ function createScheduleEditor({ bind, esc }) {
     return (
       ['daily', 'weekly', 'interval', 'cron'].includes(
         modes.get(obj) || parse(obj[key], key === 'hot_push_cron').mode,
-      ) && !obj[key].trim()
+      ) && !(obj[key] || '').trim()
     );
   }
   return { field, describe, update, missing };

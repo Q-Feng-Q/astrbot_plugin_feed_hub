@@ -5,6 +5,7 @@ function createOrganizer({
   $,
   esc,
   sessions,
+  setup,
   allRows,
   quick,
   openPicker,
@@ -72,7 +73,7 @@ function createOrganizer({
       </select></div>
       <label class="checkbox-line" id="syncLine"><input type="checkbox" id="drawerSync" ${opts.plan ? 'checked' : ''}>跟随方案同步来源</label>
       <details class="drawer-choices" ${match ? '' : 'open'}><summary id="drawerChoiceCount"></summary><div class="slot"><button id="drawerAll">全选</button><button id="drawerClear">清空</button></div>
-      <div id="drawerChoices" class="chip-grid">${rows.map((r) => `<label title="${esc(r.name)}"><input type="checkbox" value="${esc(r.key)}" ${checked.includes(r.key) ? 'checked' : ''}>${esc(r.name)}${!r.obj.enabled ? '<small>已关</small>' : ''}</label>`).join('')}</div></details></section>`
+      <div id="drawerChoices" class="chip-grid">${rows.map((r) => `<label title="${esc(r.name)}"><input type="checkbox" value="${esc(r.key)}" ${checked.includes(r.key) ? 'checked' : ''}>${esc(r.name)}${!r.obj.enabled ? '<small>已关</small>' : ''}</label>`).join('')}</div></details><div id="drawerSetup" class="selection-setup" hidden></div></section>`
           : ''
       }
       <section id="steamLine">
@@ -127,10 +128,16 @@ function createOrganizer({
       let warning = '',
         message = '';
       if (single) {
-        const count = selected('drawerChoices').length;
+        const keys = selected('drawerChoices');
+        const count = keys.length;
+        setup.selection(
+          $('drawerSetup'),
+          rows.filter((r) => keys.includes(r.key)),
+          draw,
+        );
         $('syncLine').hidden = !plan.value.startsWith('mine:');
         $('drawerChoiceCount').textContent = '选择资讯 · ' + count + ' / ' + rows.length;
-        $('steamLine').hidden = !selected('drawerChoices').includes('src_steam');
+        $('steamLine').hidden = !keys.includes('src_steam');
         if (!count && session.watched) message = '仅保留已关注的 ' + session.watched + ' 款游戏。';
         else if (!count) warning = '请至少选一个资讯来源。';
         else if (linked()) message = '方案更新时，仅同步资讯来源，保留该会话的时间和开关。';

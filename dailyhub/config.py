@@ -76,6 +76,11 @@ class Config:
         d = self.raw.get(f"src_{key}")
         return d if isinstance(d, dict) else {}
 
+    @property
+    def rawg_key(self) -> str:
+        """让计划、预览和实际抓取对空密钥的判断保持一致。"""
+        return str(self.src("game").get("rawg_api_key") or "").strip()
+
     def as_getter(self) -> Callable[[str, Any], Any]:
         """兼容仍需 ``(key, default) -> value`` 回调签名的旧接口。"""
         return self.get

@@ -14,7 +14,8 @@ function createManager({
   addFeed,
   removeFeed,
   historyPanel,
-  openGroup,
+  setup,
+  focusSetting,
 }) {
   const modal = $('manager'),
     title = $('managerTitle'),
@@ -53,58 +54,43 @@ function createManager({
   function diagnostics() {
     const state = getState(),
       cfg = state.config;
-    const issues = [];
-    const jump = (msg, label, tab, obj, key) =>
+    const issues = setup.items.map((i) => ({
+      msg: i.title + '。' + i.detail,
+      label: i.label,
+      run: () => setup.go(i),
+    }));
+    if (!cfg.push_enabled)
       issues.push({
-        msg,
-        label,
-        run() {
-          if (key) openGroup(key);
-          go(tab, obj);
-          if (key) {
-            const block = document.querySelector('[data-fold="' + key + '"]');
-            if (block) {
-              block.open = true;
-              block.scrollIntoView?.({ block: 'center' });
-              block
-                .querySelector('input[type=password],input,select')
-                ?.focus({ preventScroll: true });
-            }
-          }
-        },
+        msg: '全局主动推送已暂停',
+        label: '查看开关',
+        run: () => focusSetting(cfg, 'push_enabled'),
       });
-    if (!cfg.push_enabled) jump('全局主动推送已暂停', '查看开关', 'settings');
     if (!cfg.rss_enabled && state.feeds.some((f) => f.enabled))
-      jump('RSS 轮询已暂停', '查看开关', 'feeds');
-    if (
-      allRows().some((r) => r.obj.enabled && r.obj.shorten_link) &&
-      (!cfg.shortlink_api_base || cfg.shortlink_api_key === '')
-    )
-      jump(
-        '已启用短链，但未配置完整的服务地址和密钥。当前会保留原链接。',
-        '设置短链',
-        'settings',
-        null,
-        'short',
-      );
+      issues.push({
+        msg: 'RSS 轮询已暂停',
+        label: '查看开关',
+        run: () => focusSetting(cfg, 'rss_enabled'),
+      });
     const paused = new Set(cfg.paused_targets.map(normalize));
-    for (const { name, s, obj, key } of allRows()) {
+    for (const row of allRows()) {
+      const { s, obj, name } = row;
       if (!obj.enabled) continue;
-      const tab = s ? 'sources' : 'feeds';
-      if (s?.key === 'game' && obj.rawg_api_key === '')
-        jump(name + ' 缺少 RAWG API Key', '填写密钥', tab, obj, key);
       if (!s && state.feed_status[obj.key]?.failed)
-        jump(name + ' 上次抓取失败', '检查订阅', tab, obj);
-      const scheduled = s
-        ? obj.schedule
-          ? obj.schedule !== 'off'
-          : s.cadence === 'daily'
-            ? cfg.daily_push_time
-            : cfg.hot_push_cron
-        : cfg.rss_enabled;
-      if (scheduled && !obj.targets.length) jump(name + ' 未设置接收会话', '选择会话', tab, obj);
-      else if (scheduled && obj.targets.every((id) => paused.has(normalize(id))))
-        jump(name + ' 的接收会话均已暂停', '查看会话', 'targets');
+        issues.push({
+          msg: name + ' 上次抓取失败',
+          label: '检查订阅',
+          run: () => focusSetting(obj, 'url'),
+        });
+      if (
+        setup.scheduled(row, cfg) &&
+        obj.targets.length &&
+        obj.targets.every((id) => paused.has(normalize(id)))
+      )
+        issues.push({
+          msg: name + ' 的接收会话均已暂停',
+          label: '查看会话',
+          run: () => go('targets'),
+        });
     }
     if (totals?.failed || totals?.errors)
       issues.unshift({
@@ -239,6 +225,14 @@ function createManager({
     return `<pre>${esc(part.value)}</pre>`;
   }
   async function preview({ obj, source, uid, target }) {
+    if (!uid) {
+      const issue = setup.blocked(obj || allRows().find((r) => r.key === source)?.obj);
+      if (issue) {
+        if (modal.open) modal.close();
+        setup.go(issue);
+        return;
+      }
+    }
     const n = show(uid ? '预览补发内容' : '内容预览', '<p>正在准备预览，不会发送消息…</p>');
     try {
       if (!(await flush())) throw new Error('配置尚未保存，请修正设置后再预览。');

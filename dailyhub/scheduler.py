@@ -215,7 +215,7 @@ class HubScheduler:
         if source.special == "game":
             gc = self._src_cfg("game")  # RAWG key/窗口 已挪进游戏源卡片
             return await self._client.fetch_rawg_games(
-                str(gc.get("rawg_api_key") or "").strip(),
+                self._cfg.rawg_key,
                 int(gc.get("game_window_days") or 180),
                 self._cfg.int("list_top_n"),
             )
@@ -254,10 +254,7 @@ class HubScheduler:
         """手动获取：拉取 + 渲染，返回 part 列表（不涉及订阅/去重）。"""
         if not self._is_enabled(source):
             return [{"type": "text", "value": f"【{source.name}】已关闭。"}]
-        if (
-            source.special == "game"
-            and not str(self._src_cfg("game").get("rawg_api_key") or "").strip()
-        ):
+        if source.special == "game" and not self._cfg.rawg_key:
             return [
                 {
                     "type": "text",

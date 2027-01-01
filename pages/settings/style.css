@@ -2578,3 +2578,171 @@ article,
     gap: 4px;
   }
 }
+
+/* 仅在确有缺项时显示配置提醒。缺少接收会话只在相应卡片上提示。 */
+#setupAlerts {
+  display: flex;
+  align-items: baseline;
+  gap: 10px 14px;
+  background: color-mix(in srgb, var(--warning) 60%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--alert) 20%, var(--paper));
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+}
+.setup-heading,
+#setupLinks,
+.setup-jump {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.setup-heading {
+  flex-shrink: 0;
+  color: var(--alert);
+}
+.setup-heading h2 {
+  font-size: 14px;
+}
+.setup-heading > span {
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  border: 1.5px solid;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  font-size: 12px;
+  line-height: 1;
+}
+#setupLinks {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.setup-jump {
+  justify-content: space-between;
+  text-align: left;
+  max-width: 100%;
+  white-space: normal;
+  border-color: transparent;
+  font-weight: 500;
+  font-size: 13px;
+  padding: 7px 10px;
+  column-gap: 16px;
+}
+.setup-jump > span {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.setup-caption {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 0.5em;
+}
+@media (min-width: 671px) {
+  .setup-caption > span + span::before {
+    content: '· ';
+  }
+}
+.setup-jump strong {
+  color: var(--accent);
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.setup-jump:hover:enabled {
+  border-color: var(--focus);
+}
+.setup-inline {
+  display: grid;
+  gap: 6px;
+  padding: 0 16px 12px;
+}
+.setup-inline .setup-jump {
+  background: color-mix(in srgb, var(--warning) 60%, var(--paper));
+  color: var(--alert);
+}
+.setup-jump small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.setup-inline .setup-jump.delivery {
+  color: var(--muted);
+  background: var(--bg);
+}
+.setup-jump.delivery small {
+  display: inline;
+  margin-left: 6px;
+}
+.needs-config [data-ref]:not(:focus) {
+  border-color: color-mix(in srgb, var(--alert) 65%, var(--line));
+}
+.field .setup-hint {
+  color: var(--alert);
+}
+.setup-external {
+  color: var(--accent);
+  text-underline-offset: 3px;
+  font-size: 13px;
+  justify-self: start;
+}
+@media (max-width: 670px) {
+  #setupAlerts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px;
+    gap: 6px;
+  }
+  #setupLinks {
+    gap: 6px;
+  }
+  .setup-jump {
+    width: 100%;
+    min-height: 42px;
+    column-gap: 10px;
+  }
+  .setup-inline {
+    padding: 0 10px 10px;
+  }
+  .setup-jump.delivery small {
+    display: none;
+  }
+}
+
+.selection-setup,
+#setupForm,
+#setupFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.selection-setup {
+  max-height: 23dvh;
+  overflow: auto;
+  gap: 5px;
+}
+.selection-setup .setup-jump {
+  background: var(--warning);
+  color: var(--alert);
+  min-height: 40px;
+}
+#setupForm .actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+#setupScope {
+  color: var(--muted);
+  font-size: 13px;
+}
+#setupFields {
+  gap: 8px;
+}
+#setupTitle {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+#setupFields .field {
+  background: transparent;
+  padding: 0;
+}

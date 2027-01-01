@@ -103,6 +103,55 @@ class ManagementCase(unittest.IsolatedAsyncioTestCase):
 
 
 class TestManagement(ManagementCase):
+    async def test_secret_presence_and_whitespace_match_fetch(self):
+        view = await self.snapshot()
+        self.assertIsNone(view["config"]["shortlink_api_key"])
+        self.assertIsNone(view["config"]["src_game"]["rawg_api_key"])
+        for value in ("", "   ", None):
+            self.raw["src_game"]["rawg_api_key"] = value
+            self.raw["shortlink_api_key"] = value
+            config = (await self.snapshot())["config"]
+            self.assertEqual(config["shortlink_api_key"], "")
+            self.assertEqual(config["src_game"]["rawg_api_key"], "")
+            self.assertEqual(self.cfg.rawg_key, "")
+        self.raw["src_game"]["rawg_api_key"] = "  test-only  "
+        self.assertEqual(self.cfg.rawg_key, "test-only")
+        self.assertIsNone((await self.snapshot())["config"]["src_game"]["rawg_api_key"])
+
+    async def test_setup_model_status_uses_metadata_without_generation(self):
+        context = self.plugin.context
+        chat = SimpleNamespace(
+            meta=lambda: SimpleNamespace(id="test-chat"), text_chat=AsyncMock()
+        )
+        context.get_all_providers = lambda: [chat, chat]
+        context.get_using_provider = lambda: chat
+        view = await self.snapshot()
+        self.assertEqual(view["providers"], ["test-chat"])
+        self.assertEqual(view["provider_status"], {"listed": True, "default": True})
+        chat.text_chat.assert_not_called()
+        context.get_using_provider = lambda: None
+        self.assertIs((await self.snapshot())["provider_status"]["default"], False)
+        context.get_using_provider = Mock(side_effect=ValueError("bad model"))
+        self.assertIs((await self.snapshot())["provider_status"]["default"], False)
+
+    async def test_setup_unknown_model_list_is_not_missing(self):
+        context = self.plugin.context
+        unknown = {"listed": False, "default": None}
+        self.assertEqual((await self.snapshot())["provider_status"], unknown)
+        context.get_all_providers = Mock(side_effect=RuntimeError("starting"))
+        context.get_using_provider = Mock(side_effect=RuntimeError("starting"))
+        self.assertEqual((await self.snapshot())["provider_status"], unknown)
+        chat = SimpleNamespace(meta=lambda: SimpleNamespace(id="found"))
+        context.get_all_providers = lambda: [chat, object()]
+        view = await self.snapshot()
+        self.assertEqual(view["provider_status"], unknown)
+        self.assertEqual(view["providers"], ["found"])
+        context.get_all_providers = list
+        self.assertEqual(
+            (await self.snapshot())["provider_status"],
+            {"listed": True, "default": False},
+        )
+
     async def test_save_undo_does_not_rewind_poll_or_publish_keys(self):
         view = await self.snapshot()
         view["config"]["shortlink_api_key"] = "replacement"

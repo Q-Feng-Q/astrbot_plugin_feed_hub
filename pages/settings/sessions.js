@@ -8,6 +8,7 @@ function createSessionPanel({
   allRows,
   normalize,
   dailyPlan,
+  setup,
   quick,
   notice,
   preferences,
@@ -78,7 +79,7 @@ function createSessionPanel({
       (row) =>
         row.obj.enabled &&
         (row.s
-          ? (row.s.key !== 'game' || row.obj.rawg_api_key === null || row.obj.rawg_api_key) &&
+          ? !setup.blocked(row.obj) &&
             ((fixed && !row.obj.schedule) || dailyPlan(row.s) !== '仅手动')
           : config().rss_enabled),
     ).length;
@@ -503,7 +504,10 @@ function createSessionPanel({
   }
   function showCount() {
     const { selected, rows, existing } = draft;
-    const auto = automaticCount(rows.filter(({ obj }) => selected.has(obj)));
+    const chosen = rows.filter(({ obj }) => selected.has(obj));
+    const auto = automaticCount(chosen);
+    const removing = draft.context === 'increment' && $('incrementMode').value === 'remove';
+    setup.selection($('sessionSetup'), removing ? [] : chosen, showCount);
     draft.confirmDelete = false;
     $('sessionHint').className = '';
     $('deleteSession').textContent = draft.context === 'profile' ? '删除方案' : '移除会话';

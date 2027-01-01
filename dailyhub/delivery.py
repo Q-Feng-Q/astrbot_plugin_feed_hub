@@ -128,7 +128,7 @@ class SessionDelivery:
         rule = self.rules.get(umo)
         if not rule or not self.eligible(key):
             return False
-        if key == "game" and not self.plugin.cfg.src(key).get("rawg_api_key"):
+        if key == "game" and not self.plugin.cfg.rawg_key:
             return False
         cron = self.plugin.scheduler._source_cron(sources.SOURCE_MAP[key])
         return when.strftime("%H:%M") in slots(cron, when.date(), rule)
@@ -269,8 +269,7 @@ class SessionDelivery:
         keys = [
             k
             for k in self.plugin.subs.list_for_umo(umo)
-            if self.eligible(k)
-            and (k != "game" or self.plugin.cfg.src(k).get("rawg_api_key"))
+            if self.eligible(k) and (k != "game" or self.plugin.cfg.rawg_key)
         ]
         results = await self._collect(keys, "preview")
         sections = [

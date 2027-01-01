@@ -213,20 +213,34 @@ def restore_feeds(data, undo):
     data["pending"] = queue
 
 
-def provider_ids(context):
-    result = []
+def provider_info(context):
+    """只读取本机的对话模型标识和默认模型状态，不进行推理或联网验证。"""
+    ids = []
+    status = {"listed": False, "default": None}
     try:
-        providers = context.get_all_providers() or []
-    except (AttributeError, RuntimeError):
-        return []
-    for provider in providers:
-        try:
-            ident = provider.meta().id
-            if isinstance(ident, str) and ident:
-                result.append(ident)
-        except (AttributeError, RuntimeError):
-            continue
-    return result
+        providers = context.get_all_providers()
+        if providers is not None:
+            status["listed"] = True
+            for provider in providers:
+                try:
+                    ident = provider.meta().id
+                    if isinstance(ident, str) and ident.strip():
+                        ids.append(ident)
+                    else:
+                        status["listed"] = False
+                except Exception:  # noqa: BLE001 - 个别适配器不可用时不能断言模型缺失。
+                    status["listed"] = False
+    except Exception:  # noqa: BLE001 - 模型列表可能仍在加载。
+        status["listed"] = False
+    try:
+        status["default"] = context.get_using_provider() is not None
+    except ValueError:
+        # 当前默认项并非对话模型，AI 日报将回退至原文。
+        status["default"] = False
+    except Exception:  # noqa: BLE001 - 老版本缺少接口时保留未知状态。
+        if status["listed"] and not ids:
+            status["default"] = False
+    return {"providers": list(dict.fromkeys(ids)), "provider_status": status}
 
 
 class Panel:
@@ -244,15 +258,15 @@ class Panel:
             (config, "shortlink_api_key"),
             (config["src_game"], "rawg_api_key"),
         ]:
-            if obj[key]:
-                obj[key] = None
+            # null 只代表已保存的密钥，缺失或仅空白的值统一视为未配置。
+            obj[key] = None if str(obj[key] or "").strip() else ""
         return {
             "config": config,
             "ui": ui,
             "feeds": feeds,
             "revision": rev,
             "schema": SCHEMA,
-            "providers": provider_ids(self.plugin.context),
+            **provider_info(self.plugin.context),
             "platforms": [name for name, _ in platforms(self.plugin.context)],
             "sources": [
                 {
@@ -260,6 +274,7 @@ class Panel:
                     "name": s.name,
                     "category": s.category,
                     "cadence": s.cadence,
+                    "uses_60s": bool(s.endpoint),
                     "command": s.aliases[0],
                 }
                 for s in sources.SOURCES

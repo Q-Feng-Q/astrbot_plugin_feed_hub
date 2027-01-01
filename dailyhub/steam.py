@@ -350,7 +350,7 @@ class SteamStore:
         if not self.http or self.http.closed:
             self.http = aiohttp.ClientSession(
                 headers={
-                    "User-Agent": "AstrBot-Feed-Hub/1.1",
+                    "User-Agent": "AstrBot-Feed-Hub/1.2",
                     "Accept": "application/json",
                 },
                 cookie_jar=aiohttp.DummyCookieJar(),

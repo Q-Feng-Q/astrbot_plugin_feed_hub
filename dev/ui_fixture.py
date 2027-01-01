@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from dailyhub import steam
@@ -89,6 +90,9 @@ class SettingsFixture(ManagementCase):
     async def start_fixture(self):
         await self.asyncSetUp()
         self.raw["src_ai"]["targets"] = [GROUP]
+        model = SimpleNamespace(meta=lambda: SimpleNamespace(id="日报测试模型"))
+        self.plugin.context.get_all_providers = lambda: [model]
+        self.plugin.context.get_using_provider = lambda: None
         install_games(self.plugin)
         self.plugin._dedup_store = self.scheduler._dedup
         delivery = SessionDelivery(self.plugin)
